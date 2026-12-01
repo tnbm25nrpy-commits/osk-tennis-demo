@@ -1,0 +1,411 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>OSK Kötschach-Mauthen — Platz buchen</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <header class="site-header">
+    <div class="site-header__inner">
+      <a href="#top" class="brand" aria-label="OSK Kötschach-Mauthen Startseite">
+        <span class="brand__mark" aria-hidden="true"></span>
+        <span class="brand__name">OSK Kötschach-Mauthen</span>
+      </a>
+      <nav class="site-nav" aria-label="Hauptnavigation">
+        <a href="#sektion">Sektion Tennis</a>
+        <a href="#platz-buchen" class="is-active" aria-current="location">Platz buchen</a>
+        <a href="#zeiten">Spielzeiten</a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="top">
+    <section id="sektion" class="osk-intro" aria-label="Sektion Tennis Übersicht">
+      <div class="osk-intro__inner">
+        <h1 class="osk-intro__title">Tennis im Gailtal.</h1>
+        <p class="osk-intro__lead">
+          Zwei gepflegte Sandplätze für Mitglieder und Gäste des OSK Kötschach-Mauthen.
+          Scrolle nach unten und tippe direkt auf deinen Wunschplatz.
+        </p>
+        <a href="#platz-buchen" class="scroll-cue">
+          <span>Zu den Plätzen</span>
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <path d="M8 3v10m0 0l-4-4m4 4l4-4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+          </svg>
+        </a>
+      </div>
+    </section>
+
+    <!-- ================================================================
+         CORE HERO: LIVE COURT BOOKING SECTION
+         Clicking a court queues the next player impact to launch the ball
+         straight into the camera until it fills the court screen and
+         transports you directly into the in-place booking view.
+         ================================================================ -->
+    <section id="platz-buchen" class="court-portal" aria-labelledby="court-portal-heading">
+      <div class="court-portal__header">
+        <h2 id="court-portal-heading" class="court-portal__heading">Platz buchen</h2>
+        <p class="court-portal__hint" id="court-portal-hint" aria-live="polite" aria-atomic="true">Wähle einen Platz direkt am Spielfeld</p>
+      </div>
+
+      <div class="court-stage" id="court-stage" data-hovered-court="" data-state="courts">
+        <!-- Media layer: photorealistic empty red-clay plate + 60fps real-time 3D-lit rally physics -->
+        <div class="court-stage__media" aria-hidden="true">
+          <img
+            src="./assets/courts-empty.webp"
+            alt=""
+            width="1376" height="768"
+            class="court-stage__still"
+            decoding="async"
+            fetchpriority="high"
+          />
+          <canvas id="court-rally-canvas" class="court-stage__canvas"></canvas>
+        </div>
+
+        <!-- Dark-to-bright OSK vignette fade -->
+        <div class="court-stage__fade" aria-hidden="true"></div>
+
+        <!-- Interactive court hit-zones -->
+        <div class="court-stage__zones" id="court-zones" role="group" aria-label="Tennisplätze auswählen">
+          <button
+            type="button"
+            class="court-zone court-zone--left"
+            data-court-id="1"
+            data-court-name="Platz 1"
+            aria-label="Platz 1 buchen"
+          >
+            <span class="court-zone__frame" aria-hidden="true"></span>
+            <span class="court-zone__badge">
+              <span class="court-zone__dot" aria-hidden="true"></span>
+              <span class="court-zone__label">Platz 1</span>
+              <span class="court-zone__action">
+                Buchen
+                <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                  <path d="M3.5 8h9m0 0L8.5 4m4 4l-4 4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
+                </svg>
+              </span>
+            </span>
+          </button>
+
+          <button
+            type="button"
+            class="court-zone court-zone--right"
+            data-court-id="2"
+            data-court-name="Platz 2"
+            aria-label="Platz 2 buchen"
+          >
+            <span class="court-zone__frame" aria-hidden="true"></span>
+            <span class="court-zone__badge">
+              <span class="court-zone__dot" aria-hidden="true"></span>
+              <span class="court-zone__label">Platz 2</span>
+              <span class="court-zone__action">
+                Buchen
+                <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                  <path d="M3.5 8h9m0 0L8.5 4m4 4l-4 4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
+                </svg>
+              </span>
+            </span>
+          </button>
+        </div>
+      </div>
+
+      <div id="zeiten" class="court-portal__footer">
+        <div class="court-meta">
+          <span>Täglich 07:00 – 21:00</span>
+          <span class="court-meta__sep" aria-hidden="true"></span>
+          <span>Sandplätze · Kötschach-Mauthen</span>
+          <span class="court-meta__sep" aria-hidden="true"></span>
+          <span>Mitglieder &amp; Gäste</span>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer" aria-label="Rechtliches und Vereinsinfo">
+    <div class="site-footer__inner">
+      <span class="site-footer__brand">OSK Kötschach-Mauthen · Sektion Tennis</span>
+      <nav class="site-footer__links" aria-label="Rechtliches">
+        <a href="https://osk.koemau.at/impressum/" target="_blank" rel="noopener noreferrer">Impressum</a>
+        <a href="https://osk.koemau.at/datenschutz/" target="_blank" rel="noopener noreferrer">Datenschutz</a>
+      </nav>
+    </div>
+  </footer>
+
+  <!-- ================================================================
+       FULL-VIEWPORT TENNIS-BALL FELT BOOKING PAGE
+       Expands seamlessly out of the OSK tennis ball when it fills the screen.
+       Full-screen calendar with macro tennis-ball felt topbar.
+       ================================================================ -->
+  <div
+    class="booking-page" data-surface="clay"
+    id="court-booking"
+    hidden
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="booking-page-title"
+  >
+    <div class="booking-page__shell">
+      <!-- Kötschach-Mauthen Bergpanorama Hintergrund (wird durch mountain-panorama.js befüllt) -->
+      <div class="booking-mountain-bg" id="booking-mountain-bg" aria-hidden="true"></div>
+
+      <!-- Unified Tennis-Ball Felt Topbar -->
+      <header class="booking-felt-header">
+        <svg class="booking-felt-header__seams" viewBox="0 0 1440 120" preserveAspectRatio="none" aria-hidden="true">
+          <path d="M 18 -10 C 4 40, 4 80, 18 130" />
+          <path d="M 1422 -10 C 1436 40, 1436 80, 1422 130" />
+        </svg>
+
+        <div class="booking-felt-header__left">
+          <button type="button" class="felt-back-btn" id="back-to-courts" aria-label="Zurück zum Spielfeld">
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <path d="M12.5 8h-9m0 0l4-4m-4 4l4 4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+            <span>Zurück</span>
+          </button>
+        </div>
+
+        <h2 id="booking-page-title" class="booking-ball-mark" aria-label="OSK Kötschach-Mauthen Platzbuchung">
+          <img
+            src="./assets/osk-stamp-wordmark.png"
+            alt="OSK Kötschach-Mauthen"
+            class="booking-ball-mark__img"
+            width="508"
+            height="273"
+            decoding="async"
+            draggable="false"
+          />
+        </h2>
+
+        <div aria-hidden="true"></div>
+      </header>
+
+      <!-- Calendar Popover (Top-Layer, Anchor-Positioned to Date Control) -->
+      <div
+        id="date-picker-popover"
+        class="cal-popover"
+        popover="auto"
+        role="dialog"
+        aria-label="Datum im Kalender wählen"
+      >
+        <div class="cal-popover__header">
+          <button
+            type="button"
+            class="cal-popover__nav-btn"
+            id="cal-prev"
+            aria-label="Vorheriger Monat"
+          >
+            <svg aria-hidden="true" viewBox="0 0 20 20" class="arrow-icon">
+              <path d="m12.5 4.5-5.5 5.5 5.5 5.5" />
+            </svg>
+          </button>
+
+          <button
+            type="button"
+            class="cal-popover__title-btn"
+            id="cal-view-toggle"
+            aria-expanded="false"
+            aria-label="Monat und Jahr auswählen"
+          >
+            <span id="cal-month-label" aria-live="polite" aria-atomic="true">November 2026</span>
+            <svg class="cal-popover__title-chevron" width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <path d="m4.2 6.2 3.8 3.8 3.8-3.8" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+          </button>
+
+          <button
+            type="button"
+            class="cal-popover__nav-btn"
+            id="cal-next"
+            aria-label="Nächster Monat"
+          >
+            <svg aria-hidden="true" viewBox="0 0 20 20" class="arrow-icon">
+              <path d="m7.5 4.5 5.5 5.5-5.5 5.5" />
+            </svg>
+          </button>
+        </div>
+
+        <div class="cal-popover__days-view" id="cal-days-view">
+          <div class="cal-popover__weekdays" aria-hidden="true">
+            <span>Mo</span>
+            <span>Di</span>
+            <span>Mi</span>
+            <span>Do</span>
+            <span>Fr</span>
+            <span>Sa</span>
+            <span>So</span>
+          </div>
+          <div
+            class="cal-popover__grid"
+            id="cal-days-grid"
+            role="grid"
+            aria-labelledby="cal-month-label"
+          >
+            <!-- Populated dynamically by app.js -->
+          </div>
+        </div>
+
+        <div class="cal-popover__months-view" id="cal-months-view" hidden>
+          <div class="cal-popover__months-grid" id="cal-months-grid" role="group" aria-label="Monat wählen">
+            <!-- Populated dynamically by app.js -->
+          </div>
+        </div>
+
+        <div class="cal-popover__footer">
+          <div class="cal-popover__shortcuts">
+            <button type="button" class="cal-popover__shortcut" id="cal-jump-today">Heute</button>
+            <button type="button" class="cal-popover__shortcut" id="cal-jump-tomorrow">Morgen</button>
+          </div>
+          <span class="cal-popover__legend" aria-hidden="true">
+            <i class="cal-popover__legend-dot"></i> Deine Buchung
+          </span>
+        </div>
+      </div>
+
+      <!-- Full-screen Schedule Workspace -->
+      <section class="schedule-panel" aria-label="Platz-Zeitplan">
+        <div class="schedule-scroll" id="schedule-scroll">
+          <div class="booking-content">
+            <div class="booking-workspace">
+              <div class="booking-config">
+                <section class="court-choice" aria-labelledby="court-choice-title">
+                  <div class="section-heading"><div><span class="section-kicker">01 / PLATZ</span><h3 id="court-choice-title">Platz wählen</h3></div><p>Wähle deinen Wunschplatz</p></div>
+                  <div class="court-switcher" id="court-switcher" role="group" aria-label="Platz wählen"></div>
+                </section>
+                <section class="booking-times" aria-labelledby="date-times-title">
+                  <div class="date-card-header">
+                    <div><span class="section-kicker">02 / SPIELZEIT</span><h3 id="date-times-title">Datum &amp; Zeiten</h3><p>Täglich 07:00 – 21:00</p></div>
+                    <div class="date-navigation" role="group" aria-label="Datum wählen">
+                      <button type="button" class="felt-date-btn" id="prev-day" aria-label="Vorherige Woche"><svg aria-hidden="true" viewBox="0 0 20 20" class="arrow-icon"><path d="m12.5 4.5-5.5 5.5 5.5 5.5" /></svg></button>
+                      <button type="button" class="felt-date-trigger" id="date-picker-trigger" popovertarget="date-picker-popover" aria-expanded="false" aria-controls="date-picker-popover" aria-label="Kalender öffnen"><strong id="schedule-date-label"></strong><svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true"><rect x="2" y="3.2" width="12" height="10.8" rx="2" stroke="currentColor" stroke-width="1.5"/><path d="M2 6.5h12M5.2 1.8v2.6M10.8 1.8v2.6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg></button>
+                      <button type="button" class="felt-date-btn" id="next-day" aria-label="Nächste Woche"><svg aria-hidden="true" viewBox="0 0 20 20" class="arrow-icon"><path d="m7.5 4.5 5.5 5.5-5.5 5.5" /></svg></button>
+                      <button type="button" class="felt-today-btn" id="today-btn" hidden>Heute</button>
+                    </div>
+                  </div>
+                  <div class="date-strip" id="date-strip" role="group" aria-label="Sieben Tage"></div>
+                  <div class="schedule-grid" id="schedule-grid" role="region" aria-label="Tennisplätze Zeitplan"></div>
+                </section>
+              </div>
+              <aside class="booking-court-card" aria-label="Buchungszusammenfassung">
+                <div class="booking-court-card__image" id="court-image-preview" data-court-id="1" role="img" aria-label="Ansicht von Platz 1"><span class="booking-court-card__image-label">OSK TENNIS · KÖTSCHACH-MAUTHEN</span><span class="booking-court-card__image-number" id="court-image-number" aria-hidden="true">01</span></div>
+                <div class="booking-court-card__body">
+                  <div class="booking-court-card__heading"><h3 id="active-court-name">Platz 1</h3><span class="surface-badge" id="active-court-surface">Sandplatz</span></div>
+                  <div class="booking-summary-heading"><span>Deine Buchung</span></div>
+                  <div class="booking-summary-meta" id="booking-summary-meta"></div>
+                  <section class="selection-bar" id="selection-bar" aria-label="Buchungsauswahl"></section>
+                </div>
+              </aside>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <p class="booking-toast" id="booking-toast" hidden role="status"></p>
+
+      <!-- Minimal Bottom Bar: On-demand Legend Toggletip + Legal Links -->
+      <footer class="booking-bottom-bar" aria-label="Legende und Rechtliches">
+        <div class="booking-bottom-bar__left">
+          <button
+            type="button"
+            class="legend-trigger"
+            id="legend-trigger"
+            interestfor="legend-popover"
+            popovertarget="legend-popover"
+            popovertargetaction="show"
+            aria-expanded="false"
+            aria-controls="legend-popover"
+          >
+            <svg class="legend-trigger__icon" width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <circle cx="8" cy="8" r="6.5" stroke="currentColor" stroke-width="1.4" />
+              <path d="M8 7.2v3.6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+              <circle cx="8" cy="4.9" r="0.85" fill="currentColor" />
+            </svg>
+            <span>Legende</span>
+          </button>
+
+          <div
+            id="legend-popover"
+            class="legend-popover"
+            popover="hint"
+            role="region" aria-label="Belegungsstatus"
+          >
+            <p class="legend-popover__title">Belegungsstatus</p>
+            <dl class="legend-popover__list">
+              <div class="legend-popover__item">
+                <i class="legend-swatch legend-own" aria-hidden="true"></i>
+                <div>
+                  <dt>Deine Buchung</dt>
+                  <dd>Von dir reservierter Zeitraum</dd>
+                </div>
+              </div>
+              <div class="legend-popover__item">
+                <i class="legend-swatch legend-pending" aria-hidden="true"></i>
+                <div><dt>Offen</dt><dd>Buchung mit ausstehender Zahlung</dd></div>
+              </div>
+              <div class="legend-popover__item">
+                <i class="legend-swatch legend-busy" aria-hidden="true"></i>
+                <div>
+                  <dt>Belegt</dt>
+                  <dd>Bereits von anderen Spielern gebucht</dd>
+                </div>
+              </div>
+              <div class="legend-popover__item">
+                <i class="legend-swatch legend-event" aria-hidden="true"></i>
+                <div>
+                  <dt>Vereinstermin</dt>
+                  <dd>Training, Meisterschaft oder Club-Event</dd>
+                </div>
+              </div>
+              <div class="legend-popover__item">
+                <i class="legend-swatch legend-blocked" aria-hidden="true"></i>
+                <div>
+                  <dt>Gesperrt</dt>
+                  <dd>Platzpflege, Witterung oder Sperre</dd>
+                </div>
+              </div>
+            </dl>
+          </div>
+        </div>
+
+        <nav class="booking-bottom-bar__links" aria-label="Rechtliches">
+          <a href="https://osk.koemau.at/impressum/" target="_blank" rel="noopener noreferrer">Impressum</a>
+          <a href="https://osk.koemau.at/datenschutz/" target="_blank" rel="noopener noreferrer">Datenschutz</a>
+        </nav>
+      </footer>
+    </div>
+  </div>
+
+  <!-- Full-viewport transition bridge: macro felt curtain lifts seamlessly into the felt topbar -->
+  <div class="felt-transition-curtain" id="felt-transition-curtain" hidden aria-hidden="true">
+    <svg class="felt-transition-curtain__seams" viewBox="0 0 1440 900" preserveAspectRatio="none" aria-hidden="true">
+      <path d="M 110 -20 C 16 300, 16 600, 110 920" />
+      <path d="M 1330 -20 C 1424 300, 1424 600, 1330 920" />
+    </svg>
+  </div>
+
+  <!-- Shared-element stamped OSK tennis-ball wordmark that glides from center-screen into the felt topbar -->
+  <div class="felt-transition-mark" id="felt-transition-mark" hidden aria-hidden="true">
+    <img
+      src="./assets/osk-stamp-wordmark.png"
+      alt=""
+      class="booking-ball-mark__img"
+      width="508"
+      height="273"
+      decoding="async"
+      draggable="false"
+    />
+  </div>
+
+  <!-- Full-viewport top-layer canvas for the sky-launching OSK tennis ball (zero clipping) -->
+  <canvas id="court-launch-canvas" class="launch-overlay-canvas" aria-hidden="true"></canvas>
+
+  <script defer src="./rally-engine.js"></script>
+  <script defer src="./smart-preselection.js"></script>
+  <script defer src="./mountain-panorama.js"></script>
+  <script defer src="./app.js"></script>
+</body>
+</html>
