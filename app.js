@@ -248,16 +248,68 @@ function applySmartPreselection({ advanceDate = false } = {}) {
 // =========================================================================
 // COURT PORTAL INTERACTION & BALL-TO-FELT TRANSITION
 // =========================================================================
+const fineHoverQuery = window.matchMedia('(hover: hover) and (pointer: fine)');
+const reducedMotionQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
+
 zones.forEach((zone) => {
   const id = zone.dataset.courtId;
+  let rect = null;
+  let targetX = 0;
+  let targetY = 0;
+  let curX = 0;
+  let curY = 0;
+  let sheenRaf = null;
+
+  const stopSheen = () => {
+    if (sheenRaf) {
+      cancelAnimationFrame(sheenRaf);
+      sheenRaf = null;
+    }
+    rect = null;
+  };
+
+  const tickSheen = () => {
+    curX += (targetX - curX) * 0.24;
+    curY += (targetY - curY) * 0.24;
+    zone.style.setProperty('--mx', `${curX.toFixed(1)}px`);
+    zone.style.setProperty('--my', `${curY.toFixed(1)}px`);
+
+    if (!isLaunching && (Math.abs(targetX - curX) > 0.25 || Math.abs(targetY - curY) > 0.25)) {
+      sheenRaf = requestAnimationFrame(tickSheen);
+    } else {
+      sheenRaf = null;
+    }
+  };
+
+  window.addEventListener('resize', () => { rect = null; }, { passive: true });
 
   zone.addEventListener('pointerenter', (event) => {
-    if (event.pointerType === 'mouse' && !isLaunching) stage.dataset.hoveredCourt = id;
+    if (event.pointerType === 'mouse' && !isLaunching) {
+      stage.dataset.hoveredCourt = id;
+      if (fineHoverQuery.matches && !reducedMotionQuery.matches) {
+        rect = zone.getBoundingClientRect();
+        curX = targetX = event.clientX - rect.left;
+        curY = targetY = event.clientY - rect.top;
+        zone.style.setProperty('--mx', `${curX.toFixed(1)}px`);
+        zone.style.setProperty('--my', `${curY.toFixed(1)}px`);
+      }
+    }
   });
 
+  zone.addEventListener('pointermove', (event) => {
+    if (event.pointerType !== 'mouse' || isLaunching || !fineHoverQuery.matches || reducedMotionQuery.matches) return;
+    if (!rect) rect = zone.getBoundingClientRect();
+    targetX = event.clientX - rect.left;
+    targetY = event.clientY - rect.top;
+    if (!sheenRaf) sheenRaf = requestAnimationFrame(tickSheen);
+  }, { passive: true });
+
   zone.addEventListener('pointerleave', (event) => {
-    if (event.pointerType === 'mouse' && !isLaunching && stage.dataset.hoveredCourt === id) {
-      stage.dataset.hoveredCourt = '';
+    if (event.pointerType === 'mouse') {
+      stopSheen();
+      if (!isLaunching && stage.dataset.hoveredCourt === id) {
+        stage.dataset.hoveredCourt = '';
+      }
     }
   });
 
@@ -273,6 +325,7 @@ zones.forEach((zone) => {
 
   zone.addEventListener('click', () => {
     if (isLaunching || isClosing) return;
+    stopSheen();
     isLaunching = true;
     lastTriggerEl = zone;
     activeCourtId = id;

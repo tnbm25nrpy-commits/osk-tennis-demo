@@ -6,13 +6,20 @@
   var SVG_ID = 'osk-panorama-svg';
 
   /* Timing constants (ms) */
-  var DRAW_DURATION_MS = 2100;
-  var HOLD_BEFORE_DISSOLVE_MS = 800;
-  var DISSOLVE_START_MS = DRAW_DURATION_MS + HOLD_BEFORE_DISSOLVE_MS; // 2900ms
-  var DISSOLVE_DURATION_MS = 3800;
-  var SUB_MAX_STAGGER_MS = 360;
-  var REMOVE_INSTANCE_MS = DISSOLVE_START_MS + DISSOLVE_DURATION_MS + SUB_MAX_STAGGER_MS + 100; // 7160ms
-  var NEXT_SPAWN_MS = DISSOLVE_START_MS + 1400; // 4300ms (~2.4s overlap with dissolving line)
+  var DRAW_DURATION_MS = 5200;
+  var HOLD_BEFORE_DISSOLVE_MS = 1800;
+  var DISSOLVE_START_MS = DRAW_DURATION_MS + HOLD_BEFORE_DISSOLVE_MS; // 7000ms
+  var DISSOLVE_DURATION_MS = 5000;
+  var SUB_MAX_STAGGER_MS = 450;
+  var REMOVE_INSTANCE_MS = DISSOLVE_START_MS + DISSOLVE_DURATION_MS + SUB_MAX_STAGGER_MS + 150; // 12600ms
+  var NEXT_SPAWN_MS = DISSOLVE_START_MS + 1800; // 8800ms (~3.2s overlap with dissolving line)
+
+  /* Initial already-drawn landscape fade-in timing (ms) */
+  var INITIAL_REVEAL_MS = 2400;
+  var INITIAL_HOLD_MS = 1600;
+  var INITIAL_DISSOLVE_START_MS = INITIAL_REVEAL_MS + INITIAL_HOLD_MS; // 4000ms
+  var INITIAL_NEXT_SPAWN_MS = INITIAL_DISSOLVE_START_MS + 1800; // 5800ms
+  var INITIAL_REMOVE_MS = INITIAL_DISSOLVE_START_MS + DISSOLVE_DURATION_MS + SUB_MAX_STAGGER_MS + 150; // 9600ms
 
   /* 4 harmonious Alpine mountain landscapes in 0 0 1600 900 viewBox */
   var INITIAL_LANDSCAPE = {
@@ -137,6 +144,34 @@
     }
   }
 
+  function spawnInitialCycle(index) {
+    if (!isRunning || !sceneGroup) return;
+
+    var instance = buildInstance(index, false);
+    instance.classList.add('is-initial-reveal');
+    sceneGroup.appendChild(instance);
+
+    /* Begin dissolve with trail sweep after initial fade-in + hold */
+    trackTimer(function () {
+      if (!instance.parentNode) return;
+      instance.classList.add('is-dissolving');
+    }, INITIAL_DISSOLVE_START_MS);
+
+    /* Spawn next landscape while initial one is dissolving */
+    trackTimer(function () {
+      if (!isRunning) return;
+      currentIndex = (index + 1) % LANDSCAPES.length;
+      spawnCycle(currentIndex);
+    }, INITIAL_NEXT_SPAWN_MS);
+
+    /* Clean up initial instance after dissolve finishes */
+    trackTimer(function () {
+      if (instance.parentNode) {
+        instance.parentNode.removeChild(instance);
+      }
+    }, INITIAL_REMOVE_MS);
+  }
+
   function spawnCycle(index) {
     if (!isRunning || !sceneGroup) return;
 
@@ -194,8 +229,6 @@
       return;
     }
 
-    if (isRunning) return;
-
     var delayMs = options && typeof options.delayMs === 'number' && options.delayMs > 0
       ? options.delayMs
       : 0;
@@ -208,10 +241,10 @@
 
     if (delayMs > 0) {
       trackTimer(function () {
-        if (isRunning) spawnCycle(currentIndex);
+        if (isRunning) spawnInitialCycle(currentIndex);
       }, delayMs);
     } else {
-      spawnCycle(currentIndex);
+      spawnInitialCycle(currentIndex);
     }
   }
 

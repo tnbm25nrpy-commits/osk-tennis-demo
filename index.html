@@ -10,37 +10,7 @@
   <link rel="stylesheet" href="./styles.css" />
 </head>
 <body>
-  <header class="site-header">
-    <div class="site-header__inner">
-      <a href="#top" class="brand" aria-label="OSK Kötschach-Mauthen Startseite">
-        <span class="brand__mark" aria-hidden="true"></span>
-        <span class="brand__name">OSK Kötschach-Mauthen</span>
-      </a>
-      <nav class="site-nav" aria-label="Hauptnavigation">
-        <a href="#sektion">Sektion Tennis</a>
-        <a href="#platz-buchen" class="is-active" aria-current="location">Platz buchen</a>
-        <a href="#zeiten">Spielzeiten</a>
-      </nav>
-    </div>
-  </header>
-
-  <main id="top">
-    <section id="sektion" class="osk-intro" aria-label="Sektion Tennis Übersicht">
-      <div class="osk-intro__inner">
-        <h1 class="osk-intro__title">Tennis im Gailtal.</h1>
-        <p class="osk-intro__lead">
-          Zwei gepflegte Sandplätze für Mitglieder und Gäste des OSK Kötschach-Mauthen.
-          Scrolle nach unten und tippe direkt auf deinen Wunschplatz.
-        </p>
-        <a href="#platz-buchen" class="scroll-cue">
-          <span>Zu den Plätzen</span>
-          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-            <path d="M8 3v10m0 0l-4-4m4 4l4-4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
-          </svg>
-        </a>
-      </div>
-    </section>
-
+  <main id="top" class="courts-only-main">
     <!-- ================================================================
          CORE HERO: LIVE COURT BOOKING SECTION
          Clicking a court queues the next player impact to launch the ball
@@ -70,6 +40,10 @@
         <!-- Dark-to-bright OSK vignette fade -->
         <div class="court-stage__fade" aria-hidden="true"></div>
 
+        <!-- Soft feathered focus veils that gently recede the non-hovered court -->
+        <div class="court-stage__veil court-stage__veil--left" aria-hidden="true"></div>
+        <div class="court-stage__veil court-stage__veil--right" aria-hidden="true"></div>
+
         <!-- Interactive court hit-zones -->
         <div class="court-stage__zones" id="court-zones" role="group" aria-label="Tennisplätze auswählen">
           <button
@@ -79,13 +53,20 @@
             data-court-name="Platz 1"
             aria-label="Platz 1 buchen"
           >
-            <span class="court-zone__frame" aria-hidden="true"></span>
+            <span class="court-zone__sheen" aria-hidden="true"></span>
+            <span class="court-zone__frame" aria-hidden="true">
+              <span class="court-zone__corner court-zone__corner--tl"></span>
+              <span class="court-zone__corner court-zone__corner--tr"></span>
+              <span class="court-zone__corner court-zone__corner--bl"></span>
+              <span class="court-zone__corner court-zone__corner--br"></span>
+            </span>
             <span class="court-zone__badge">
               <span class="court-zone__dot" aria-hidden="true"></span>
-              <span class="court-zone__label">Platz 1</span>
+              <span class="court-zone__name">Platz 1</span>
+              <span class="court-zone__divider" aria-hidden="true"></span>
               <span class="court-zone__action">
-                Buchen
-                <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                <span class="court-zone__action-text">Buchen</span>
+                <svg class="court-zone__arrow" width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
                   <path d="M3.5 8h9m0 0L8.5 4m4 4l-4 4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
                 </svg>
               </span>
@@ -99,13 +80,20 @@
             data-court-name="Platz 2"
             aria-label="Platz 2 buchen"
           >
-            <span class="court-zone__frame" aria-hidden="true"></span>
+            <span class="court-zone__sheen" aria-hidden="true"></span>
+            <span class="court-zone__frame" aria-hidden="true">
+              <span class="court-zone__corner court-zone__corner--tl"></span>
+              <span class="court-zone__corner court-zone__corner--tr"></span>
+              <span class="court-zone__corner court-zone__corner--bl"></span>
+              <span class="court-zone__corner court-zone__corner--br"></span>
+            </span>
             <span class="court-zone__badge">
               <span class="court-zone__dot" aria-hidden="true"></span>
-              <span class="court-zone__label">Platz 2</span>
+              <span class="court-zone__name">Platz 2</span>
+              <span class="court-zone__divider" aria-hidden="true"></span>
               <span class="court-zone__action">
-                Buchen
-                <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                <span class="court-zone__action-text">Buchen</span>
+                <svg class="court-zone__arrow" width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
                   <path d="M3.5 8h9m0 0L8.5 4m4 4l-4 4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
                 </svg>
               </span>
@@ -125,16 +113,6 @@
       </div>
     </section>
   </main>
-
-  <footer class="site-footer" aria-label="Rechtliches und Vereinsinfo">
-    <div class="site-footer__inner">
-      <span class="site-footer__brand">OSK Kötschach-Mauthen · Sektion Tennis</span>
-      <nav class="site-footer__links" aria-label="Rechtliches">
-        <a href="https://osk.koemau.at/impressum/" target="_blank" rel="noopener noreferrer">Impressum</a>
-        <a href="https://osk.koemau.at/datenschutz/" target="_blank" rel="noopener noreferrer">Datenschutz</a>
-      </nav>
-    </div>
-  </footer>
 
   <!-- ================================================================
        FULL-VIEWPORT TENNIS-BALL FELT BOOKING PAGE
