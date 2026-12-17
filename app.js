@@ -1,5 +1,8 @@
 (() => {
 'use strict';
+// The host page already provides club navigation.
+if (window.self !== window.top) document.querySelector('.club-link')?.remove();
+
 const stage = document.getElementById('court-stage');
 const zonesWrap = document.getElementById('court-zones');
 const zones = document.querySelectorAll('.court-zone');
@@ -11,12 +14,19 @@ const bookingBallMark = document.getElementById('booking-page-title');
 const feltCurtain = document.getElementById('felt-transition-curtain');
 const feltMark = document.getElementById('felt-transition-mark');
 
-// Eagerly decode the stamped OSK wordmark images so they never flash blank on first paint
-document.querySelectorAll('.booking-ball-mark__img').forEach((img) => {
-  if (typeof img.decode === 'function') {
-    img.decode().catch(() => {});
-  }
-});
+// Decode the stamped OSK wordmark images during idle time so they never compete with initial Startseite paint
+const warmWordmarkImages = () => {
+  document.querySelectorAll('.booking-ball-mark__img').forEach((img) => {
+    if (typeof img.decode === 'function') {
+      img.decode().catch(() => {});
+    }
+  });
+};
+if (typeof window.requestIdleCallback === 'function') {
+  window.requestIdleCallback(warmWordmarkImages, { timeout: 1500 });
+} else {
+  setTimeout(warmWordmarkImages, 600);
+}
 const backBtn = document.getElementById('back-to-courts');
 const prevDayBtn = document.getElementById('prev-day');
 const nextDayBtn = document.getElementById('next-day');
@@ -47,6 +57,7 @@ const legendPopover = document.getElementById('legend-popover');
 const COURTS = [
   { id: '1', name: 'Platz 1', surface: 'Sand' },
   { id: '2', name: 'Platz 2', surface: 'Sand' },
+  { id: '3', name: 'Platz 3', surface: 'Sand' },
 ];
 
 const OPEN_MIN = 7 * 60;   // 07:00
@@ -141,12 +152,18 @@ function getScheduleForDate(iso) {
             { courtId: '2', startMin: 8 * 60 + 30, endMin: 10 * 60, kind: 'busy' },
             { courtId: '2', startMin: 13 * 60, endMin: 14 * 60 + 30, kind: 'block', title: 'Platzpflege' },
             { courtId: '2', startMin: 17 * 60, endMin: 18 * 60, kind: 'own', status: 'pending_payment' },
+            { courtId: '3', startMin: 10 * 60, endMin: 11 * 60 + 30, kind: 'busy' },
+            { courtId: '3', startMin: 15 * 60, endMin: 16 * 60, kind: 'busy' },
+            { courtId: '3', startMin: 19 * 60, endMin: 21 * 60, kind: 'event', title: 'Damen-Training', color: '#269BCB' },
           ]
         : [
             { courtId: '1', startMin: 10 * 60, endMin: 11 * 60, kind: 'busy' },
             { courtId: '1', startMin: 14 * 60, endMin: 15 * 60 + 30, kind: 'busy' },
             { courtId: '2', startMin: 9 * 60 + 30, endMin: 11 * 60, kind: 'event', title: 'Herren-Training', color: '#269BCB' },
             { courtId: '2', startMin: 16 * 60, endMin: 17 * 60, kind: 'busy' },
+            { courtId: '3', startMin: 8 * 60, endMin: 9 * 60, kind: 'busy' },
+            { courtId: '3', startMin: 12 * 60, endMin: 13 * 60, kind: 'block', title: 'Platzpflege' },
+            { courtId: '3', startMin: 18 * 60, endMin: 19 * 60 + 30, kind: 'busy' },
           ];
     scheduleByDate.set(iso, items);
   }
@@ -159,7 +176,7 @@ let activeDate = todayIso;
 let preferredDuration = 60;
 let selected = null; // { courtId, startMin, duration }
 let isSuggestion = false;
-let noSuggestedSlot = false;
+let receipt = null;
 const bookingHistory = []; // Actual bookings made in this prototype session.
 let bookingToastTimer;
 let bookingToastFrame;
@@ -168,15 +185,21 @@ let isClosing = false;
 let lastTriggerEl = null;
 let transitionTimers = [];
 
-function showBookingToast(message, ms = 3500) {
+function hideBookingToast() {
   clearTimeout(bookingToastTimer);
   cancelAnimationFrame(bookingToastFrame);
   bookingToast.textContent = '';
+  bookingToast.hidden = true;
+}
+
+function showBookingToast(message, success = false) {
+  hideBookingToast();
+  bookingToast.classList.toggle('is-success', success);
   bookingToast.hidden = false;
   bookingToastFrame = requestAnimationFrame(() => {
     if (bookingView.hidden) return;
     bookingToast.textContent = message;
-    bookingToastTimer = window.setTimeout(() => { bookingToast.hidden = true; bookingToast.textContent = ''; }, ms);
+    bookingToastTimer = window.setTimeout(hideBookingToast, 5000);
   });
 }
 
@@ -224,6 +247,7 @@ function hasConflict(courtId, startMin, duration) {
 }
 
 function applySmartPreselection({ advanceDate = false } = {}) {
+  receipt = null;
   const slot = calculateSmartPreselection({
     date: activeDate,
     courtId: activeCourtId,
@@ -242,7 +266,6 @@ function applySmartPreselection({ advanceDate = false } = {}) {
     selected = null;
   }
   isSuggestion = Boolean(slot);
-  noSuggestedSlot = !slot;
 }
 
 // =========================================================================
@@ -250,6 +273,45 @@ function applySmartPreselection({ advanceDate = false } = {}) {
 // =========================================================================
 const fineHoverQuery = window.matchMedia('(hover: hover) and (pointer: fine)');
 const reducedMotionQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
+
+const scheduleShortcut = document.getElementById('open-schedule');
+const pauseButton = document.getElementById('rally-pause');
+const soundButton = document.getElementById('rally-sound');
+let paused = false;
+
+scheduleShortcut.addEventListener('click', () => {
+  if (isLaunching || isClosing) return;
+  lastTriggerEl = scheduleShortcut;
+  showBookingView(activeCourtId);
+});
+
+function syncRallyControls() {
+  const hidden = !window.OSKCourtRally || reducedMotionQuery.matches;
+  pauseButton.hidden = hidden;
+  soundButton.hidden = hidden || !window.AudioContext;
+  pauseButton.classList.toggle('is-active', paused);
+  pauseButton.title = paused ? 'Animation fortsetzen' : 'Animation pausieren';
+  pauseButton.setAttribute('aria-label', pauseButton.title);
+}
+
+pauseButton.addEventListener('click', () => {
+  if (isLaunching || isClosing) return;
+  paused = !paused;
+  window.OSKCourtRally.setPaused(paused);
+  syncRallyControls();
+});
+reducedMotionQuery.addEventListener('change', () => {
+  syncRallyControls();
+  if (!bookingView.hidden && !paused) {
+    if (reducedMotionQuery.matches) window.OSKMountainPanorama?.showStatic();
+    else window.OSKMountainPanorama?.playOnce();
+  }
+  if (isLaunching && reducedMotionQuery.matches) {
+    window.OSKCourtRally.resetCourt(activeCourtId);
+    showBookingView(activeCourtId);
+  }
+});
+syncRallyControls();
 
 zones.forEach((zone) => {
   const id = zone.dataset.courtId;
@@ -337,7 +399,12 @@ zones.forEach((zone) => {
     clearTransitionTimers();
     resetFeltCurtain();
 
-    if (window.OSKCourtRally) {
+    if (window.OSKCourtRally && !paused && !reducedMotionQuery.matches) {
+      // Keep booking usable even if the canvas stalls on a slow device.
+      scheduleTransition(() => {
+        window.OSKCourtRally.resetCourt(id);
+        showBookingView(id);
+      }, 1200);
       window.OSKCourtRally.launchCourtTransition(id, {
         onProgress(_tRise, veilAlpha) {
           if (feltCurtain && veilAlpha > 0.002) {
@@ -365,7 +432,7 @@ function showBookingView(courtId, { animateCurtain = false, peakStampWidth = nul
   isLaunching = false;
   isClosing = false;
   applySmartPreselection({ advanceDate: true });
-  bookingToast.hidden = true;
+  hideBookingToast();
 
   stage.dataset.state = 'booking';
   stage.dataset.hoveredCourt = '';
@@ -380,9 +447,20 @@ function showBookingView(courtId, { animateCurtain = false, peakStampWidth = nul
   document.querySelectorAll('header.site-header, main#top, footer.site-footer').forEach((el) => { el.inert = true; });
   document.body.style.overflow = 'hidden';
 
-  portalHint.textContent = `Direktbuchung · Platz ${activeCourtId}`;
+  portalHint.textContent = '';
   renderBookingPage();
-  if (window.OSKMountainPanorama) {
+  const suggestions = scheduleGrid.querySelectorAll('.is-suggested');
+  const summary = document.querySelector('.booking-court-card');
+  if (suggestions.length && summary) {
+    const time = suggestions[suggestions.length - 1].getBoundingClientRect();
+    const card = summary.getBoundingClientRect();
+    const bottom = scheduleScroll.getBoundingClientRect().bottom;
+    const visibleBottom = card.left < time.right ? Math.min(card.top, bottom) : bottom;
+    if (time.bottom > visibleBottom) scheduleScroll.scrollTop += time.bottom - visibleBottom + 16;
+  }
+  if (paused) {
+    window.OSKMountainPanorama?.showStatic();
+  } else if (window.OSKMountainPanorama) {
     window.OSKMountainPanorama.playOnce({ delayMs: shouldLiftCurtain ? 240 : 0 });
   }
   backBtn.focus({ preventScroll: true });
@@ -439,7 +517,7 @@ function showBookingView(courtId, { animateCurtain = false, peakStampWidth = nul
     scheduleTransition(() => {
       bookingView.classList.remove('is-entering');
       resetFeltCurtain();
-    }, 590);
+    }, 370);
   } else {
     resetFeltCurtain();
   }
@@ -461,9 +539,12 @@ function returnToCourts({ fromPopstate = false } = {}) {
     bookingView.classList.remove('is-entering');
     document.body.style.overflow = '';
     document.querySelectorAll('header.site-header, main#top, footer.site-footer').forEach((el) => { el.inert = false; });
-    clearTimeout(bookingToastTimer); cancelAnimationFrame(bookingToastFrame); bookingToast.hidden = true; bookingToast.textContent = '';
+    hideBookingToast();
     stage.dataset.state = 'courts';
-    portalHint.textContent = 'Wähle einen Platz direkt am Spielfeld';
+    portalHint.textContent = '';
+    if (window.OSKMountainPanorama && typeof window.OSKMountainPanorama.stop === 'function') {
+      window.OSKMountainPanorama.stop();
+    }
     if (window.OSKCourtRally) {
       window.OSKCourtRally.resetCourt(activeCourtId);
     }
@@ -476,7 +557,7 @@ function returnToCourts({ fromPopstate = false } = {}) {
     if (target) target.focus({ preventScroll: true });
   };
 
-  if (prefersReduced || !feltCurtain) {
+  if (paused || prefersReduced || !feltCurtain) {
     revealCourtsBehindCurtain();
     finishClose();
     return;
@@ -512,10 +593,41 @@ function returnToCourts({ fromPopstate = false } = {}) {
 // =========================================================================
 // SCHEDULE GRID & SELECTION BAR RENDERING
 // =========================================================================
-function renderBookingPage() {
+// Move the timetable only when its contents change, never while selecting slots.
+function revealSchedule(direction) {
+  if (paused || reducedMotionQuery.matches) return;
+  scheduleGrid.querySelectorAll('.time-section').forEach((section, index) => {
+    section.animate([
+      { opacity: .5, transform: `translateX(${direction * 12}px)` },
+      { opacity: 1, transform: 'none' },
+    ], { duration: 280, delay: index * 36, fill: 'backwards', easing: 'cubic-bezier(.16,1,.3,1)' });
+  });
+}
+
+function renderBookingPage({ selectionOnly = false } = {}) {
   const focused = document.activeElement;
   const focusKey = focused && focused.dataset.focusKey;
   const focusId = focused && focused.id;
+  if (!selectionOnly) {
+    renderDateControls();
+    renderCourtSwitcher();
+  }
+  renderGrid();
+  renderSelectionBar();
+  if (isDatePickerOpen()) renderCalendar();
+
+  if (focusKey) {
+    const replacement = bookingView.querySelector(`[data-focus-key="${focusKey}"]:enabled`);
+    (replacement || datePickerTrigger).focus({ preventScroll: true });
+  } else if ((focused === todayBtn && todayBtn.hidden) || (focused === prevDayBtn && prevDayBtn.disabled)) {
+    datePickerTrigger.focus();
+  } else if (focusId && !focused.isConnected) {
+    const next = document.getElementById(focusId) || selectionBar.querySelector('#new-booking, .duration-active');
+    (next || datePickerTrigger).focus();
+  }
+}
+
+function renderDateControls() {
   const shortDate = formatDateShort(activeDate);
   const dateParts = parseIsoDate(activeDate);
   dateLabelEl.textContent = new Intl.DateTimeFormat('de-AT', { month: 'long', year: 'numeric' }).format(new Date(dateParts.y, dateParts.m - 1, dateParts.d));
@@ -526,18 +638,6 @@ function renderBookingPage() {
   prevDayBtn.disabled = activeDate === todayIso;
 
   renderDateStrip();
-  renderCourtSwitcher();
-  renderGrid();
-  renderSelectionBar();
-  if (isDatePickerOpen()) {
-    renderCalendar();
-  }
-  if (focusKey) {
-    const replacement = Array.from(bookingView.querySelectorAll('[data-focus-key]')).find((el) => el.dataset.focusKey === focusKey && !el.disabled);
-    (replacement || backBtn).focus({ preventScroll: true });
-  } else if (focusId && focused && !focused.isConnected) {
-    (document.getElementById(focusId) || backBtn).focus({ preventScroll: true });
-  }
 }
 
 function renderDateStrip() {
@@ -554,7 +654,7 @@ function renderDateStrip() {
     button.type = 'button';
     button.dataset.focusKey = `date-${iso}`;
     button.disabled = iso < todayIso;
-    if (iso === activeDate) button.setAttribute('aria-current', 'date');
+    if (iso === todayIso) button.setAttribute('aria-current', 'date');
     button.className = `date-strip__day${iso === activeDate ? ' is-active' : ''}${iso === todayIso ? ' is-today' : ''}`;
     button.setAttribute('aria-label', formatDateLong(iso));
     button.setAttribute('aria-pressed', String(iso === activeDate));
@@ -585,11 +685,13 @@ function renderCourtSwitcher() {
     button.setAttribute('aria-pressed', String(item.id === court.id));
     button.addEventListener('click', () => {
       if (activeCourtId === item.id) return;
+      const direction = item.id > activeCourtId ? 1 : -1;
       activeCourtId = item.id;
+      history.replaceState({ ...history.state, courtId: activeCourtId }, '', `#buchen-platz-${activeCourtId}`);
       applySmartPreselection();
-      clearTimeout(bookingToastTimer);
-      bookingToast.hidden = true;
+      hideBookingToast();
       renderBookingPage();
+      revealSchedule(direction);
     });
     switcher.appendChild(button);
   });
@@ -597,6 +699,10 @@ function renderCourtSwitcher() {
 
 function renderGrid() {
   const items = getScheduleForDate(activeDate);
+  const duration = selected?.duration ?? preferredDuration;
+  const now = new Date();
+  const today = toIsoDate(now);
+  const currentMinute = now.getHours() * 60 + now.getMinutes();
   scheduleGrid.innerHTML = '';
   const periods = [
     { name: 'Vormittag', start: 7 * 60, end: 12 * 60 },
@@ -628,8 +734,7 @@ function renderGrid() {
         button.className = 'time-pill';
         button.dataset.focusKey = `slot-${court.id}-${slot.startMin}`;
         button.textContent = formatMin(slot.startMin);
-        const now = new Date();
-        const past = activeDate < toIsoDate(now) || (activeDate === toIsoDate(now) && slot.startMin < now.getHours() * 60 + now.getMinutes());
+        const past = activeDate < today || (activeDate === today && slot.startMin < currentMinute);
         if (past && !occupant) {
           button.classList.add('is-unavailable');
           button.disabled = true;
@@ -640,23 +745,44 @@ function renderGrid() {
           button.disabled = true;
           button.setAttribute('aria-label', `${court.name}, ${formatMin(slot.startMin)}, ${status}`);
           button.title = status;
-          if (occupant.kind === 'block') { button.classList.add('is-blocked'); button.textContent += ` · ${status}`; }
+          if (occupant.kind === 'block' || occupant.kind === 'own') {
+            if (occupant.kind === 'block') button.classList.add('is-blocked');
+            const reason = document.createElement('span');
+            reason.textContent = status === 'Deine Buchung' ? 'Gebucht' : status.replace('Platzpflege', 'Platz\u00adpflege');
+            button.append(reason);
+          }
         } else {
           if (covered) button.classList.add(isSuggestion ? 'is-suggested' : 'is-selected');
-          button.setAttribute('aria-label', `${court.name}, ${formatMin(slot.startMin)}, ${covered ? 'ausgewählt' : 'frei'}`);
+          const nextStart = courtItems.reduce((end, item) =>
+            item.startMin > slot.startMin ? Math.min(end, item.startMin) : end, CLOSE_MIN);
+          const available = nextStart - slot.startMin;
+          const tooShort = available < duration;
+          const state = covered ? (isSuggestion ? 'Vorschlag' : 'ausgewählt')
+            : tooShort ? `nur ${available} Minuten frei` : `frei für ${duration} Minuten`;
+          button.setAttribute('aria-label', `${court.name}, ${formatMin(slot.startMin)}, ${state}`);
           button.setAttribute('aria-pressed', String(Boolean(covered)));
+          if (tooShort) {
+            button.disabled = true;
+            if (!covered) {
+              button.classList.add('is-too-short');
+              button.title = 'Wähle eine kürzere Spieldauer.';
+              const limit = document.createElement('span');
+              limit.textContent = `${available} Min`;
+              button.append(limit);
+            }
+          }
           button.addEventListener('click', () => {
-            if (hasConflict(court.id, slot.startMin, preferredDuration)) {
-              showBookingToast('Dieser Zeitraum ist für die gewählte Dauer nicht verfügbar.');
+            if (hasConflict(court.id, slot.startMin, duration)) {
+              renderBookingPage({ selectionOnly: true });
+              showBookingToast('Diese Startzeit ist nicht mehr frei. Bitte wähle eine andere Zeit.');
               return;
             }
             isSuggestion = false;
-            noSuggestedSlot = false;
-            selected = { courtId: court.id, startMin: slot.startMin, duration: preferredDuration };
-            activeCourtId = court.id;
-            clearTimeout(bookingToastTimer);
-            bookingToast.hidden = true;
-            renderBookingPage();
+            receipt = null;
+            preferredDuration = duration;
+            selected = { courtId: court.id, startMin: slot.startMin, duration };
+            hideBookingToast();
+            renderBookingPage({ selectionOnly: true });
           });
         }
         grid.appendChild(button);
@@ -671,24 +797,51 @@ function renderGrid() {
 function renderSelectionBar() {
   const activeCourt = COURTS.find((c) => c.id === activeCourtId) || COURTS[0];
   if (bookingSummaryMeta) bookingSummaryMeta.textContent = `${activeCourt ? activeCourt.name : 'Platz'} · ${activeCourt.surface === 'Sand' ? 'Sandplatz' : activeCourt.surface} · ${formatDateShort(activeDate)}`;
+  if (receipt) {
+    bookingFlapValues.clear();
+    selectionBar.innerHTML = `
+      <p class="booking-receipt" role="status">Testbuchung bestätigt · ${formatMin(receipt.startMin)}–${formatMin(receipt.endMin)}</p>
+      <div class="selection-actions">
+        <button type="button" class="btn-primary" id="new-booking">Weitere Buchung</button>
+        <button type="button" class="selection-cancel" id="undo-booking">Rückgängig</button>
+      </div>`;
+    document.getElementById('new-booking').addEventListener('click', () => {
+      applySmartPreselection();
+      renderBookingPage({ selectionOnly: true });
+    });
+    document.getElementById('undo-booking').addEventListener('click', () => {
+      const items = getScheduleForDate(receipt.date);
+      items.splice(items.indexOf(receipt), 1);
+      bookingHistory.splice(bookingHistory.indexOf(receipt), 1);
+      const { courtId, startMin, endMin } = receipt;
+      receipt = null;
+      if (!hasConflict(courtId, startMin, endMin - startMin)) {
+        selected = { courtId, startMin, duration: endMin - startMin };
+      }
+      renderBookingPage({ selectionOnly: true });
+      showBookingToast('Testbuchung rückgängig gemacht.');
+    });
+    return;
+  }
   const durationMarkup = `<div class="selection-duration-label">Dauer</div><div class="duration-picker" role="group" aria-label="Spieldauer wählen">${[30, 60, 90, 120].map(duration => `<button type="button" data-duration="${duration}" data-focus-key="duration-${duration}" class="${(selected ? selected.duration : preferredDuration) === duration ? 'duration-active' : ''}" aria-pressed="${(selected ? selected.duration : preferredDuration) === duration}">${duration} Min</button>`).join('')}</div>`;
   const bindDuration = () => selectionBar.querySelectorAll('[data-duration]').forEach(button => button.addEventListener('click', () => {
     const duration = Number(button.dataset.duration);
-    if (selected && hasConflict(selected.courtId, selected.startMin, duration)) {
-      showBookingToast('Dieser Zeitraum ist für die gewählte Dauer nicht verfügbar.');
-      return;
-    }
+    const needsNewStart = selected && hasConflict(selected.courtId, selected.startMin, duration);
+    if (needsNewStart) selected = null;
     preferredDuration = duration;
     if (selected) { selected.duration = duration; isSuggestion = false; }
-    bookingToast.hidden = true;
-    renderBookingPage();
+    hideBookingToast();
+    renderBookingPage({ selectionOnly: true });
+    if (needsNewStart) showBookingToast(`Bitte wähle eine neue Startzeit für ${duration} Minuten.`);
   }));
   if (!selected) {
     bookingFlapValues.clear();
     selectionBar.hidden = false;
     selectionBar.classList.remove('selection-visible');
-    const emptyMessage = noSuggestedSlot ? 'Kein freier Zeitraum gefunden. Bitte w\u00e4hle einen anderen Tag oder Platz.' : 'W\u00e4hle eine Startzeit im Zeitplan.';
-    selectionBar.innerHTML = `<p class="selection-empty">Bitte Startzeit wählen</p>${durationMarkup}<button type="button" class="btn-primary" disabled>Buchen</button>`;
+    const emptyMessage = scheduleGrid.querySelector('.time-pill:enabled') ? 'Bitte Startzeit wählen'
+      : scheduleGrid.querySelector('.is-too-short') ? 'Bitte kürzere Spieldauer wählen.'
+      : 'Keine Zeit frei. Bitte Tag oder Platz wechseln.';
+    selectionBar.innerHTML = `<p class="selection-empty" role="status">${emptyMessage}</p>${durationMarkup}<button type="button" class="btn-primary" disabled>Testbuchung</button>`;
     bindDuration();
     return;
   }
@@ -721,7 +874,7 @@ function renderSelectionBar() {
   selectionBar.classList.add('selection-visible');
   selectionBar.innerHTML = `
     <div class="selection-copy${isSuggestion ? ' is-suggestion' : ''}">
-      ${isSuggestion ? '<span class="suggestion-label">Vorschlag &middot; Freier Zeitraum</span>' : ''}
+      ${isSuggestion ? '<span class="suggestion-label">Vorschlag</span>' : ''}
       <div class="booking-time-readout" role="img" aria-label="${court ? court.name : 'Platz'}, ${formatDateShort(activeDate).replace(/,? \d{4}$/, '')}, ${startLabel} bis ${endLabel}, ${selected.duration} Minuten">
         <span class="booking-time-group">${flapMarkup[0]}<span class="booking-time-separator">:</span>${flapMarkup[1]}</span>
         <span class="booking-time-range" aria-hidden="true">–</span>
@@ -731,7 +884,7 @@ function renderSelectionBar() {
     </div>
     ${durationMarkup}
     <div class="selection-actions">
-      <button type="button" class="btn-primary" id="confirm-booking">Buchen</button>
+      <button type="button" class="btn-primary" id="confirm-booking" aria-label="Testbuchung für ${court.name}, ${formatDateShort(activeDate)}, ${startLabel} bis ${endLabel}">Testbuchung</button>
       <button type="button" class="selection-cancel" id="cancel-selection">Auswahl zurücksetzen</button>
     </div>
   `;
@@ -748,7 +901,8 @@ function renderSelectionBar() {
     cancelBtn.addEventListener('click', () => {
       selected = null;
       isSuggestion = false;
-      renderBookingPage();
+      hideBookingToast();
+      renderBookingPage({ selectionOnly: true });
     });
   }
 
@@ -759,28 +913,24 @@ function renderSelectionBar() {
       if (hasConflict(selected.courtId, selected.startMin, selected.duration)) {
         selected = null;
         isSuggestion = false;
-        renderBookingPage();
+        renderBookingPage({ selectionOnly: true });
         showBookingToast('Dieser Zeitraum ist nicht mehr frei. Bitte wähle eine andere Zeit.');
         return;
       }
-      clearTimeout(bookingToastTimer);
-      const items = getScheduleForDate(activeDate);
-      const bookedCourt = COURTS.find((c) => c.id === selected.courtId);
-      const startStr = formatMin(selected.startMin);
-      const endStr = formatMin(selected.startMin + selected.duration);
-
-      bookingHistory.push({ date: activeDate, courtId: selected.courtId, startMin: selected.startMin });
-      items.push({
+      hideBookingToast();
+      receipt = {
+        date: activeDate,
         courtId: selected.courtId,
         startMin: selected.startMin,
         endMin: selected.startMin + selected.duration,
         kind: 'own',
         status: 'confirmed',
-      });
-
+      };
+      getScheduleForDate(activeDate).push(receipt);
+      bookingHistory.push(receipt);
       selected = null;
       isSuggestion = false;
-      renderBookingPage();
+      renderBookingPage({ selectionOnly: true });
 
       // Keep the booking workspace quiet until a booking has actually succeeded.
       const bookingCard = document.querySelector('.booking-court-card');
@@ -792,8 +942,6 @@ function renderSelectionBar() {
         clearTimeout(bookingCelebrationTimer);
         bookingCelebrationTimer = window.setTimeout(() => bookingCard.classList.remove('is-celebrating'), 850);
       }
-
-      showBookingToast(`Gebucht: ${bookedCourt ? bookedCourt.name : 'Platz'} · ${startStr}–${endStr}`);
     });
   }
 }
@@ -828,14 +976,15 @@ function positionFallbackPopover() {
 
 function selectActiveDate(iso, { closeCalendar = false, restoreFocus = false } = {}) {
   if (iso < todayIso) return;
+  const previous = activeDate;
   activeDate = iso;
   applySmartPreselection();
-  clearTimeout(bookingToastTimer);
-  bookingToast.hidden = true;
+  hideBookingToast();
   if (closeCalendar) {
     closeDatePicker({ restoreFocus });
   }
   renderBookingPage();
+  if (previous !== iso) revealSchedule(iso > previous ? 1 : -1);
 }
 
 function syncCalendarToDate(iso) {
@@ -902,6 +1051,7 @@ function hasOwnBookingOnDate(iso) {
 function renderCalendar() {
   if (!datePickerPopover) return;
   const isMonthMode = calMode === 'months';
+  const today = parseIsoDate(todayIso);
 
   if (calViewToggleBtn) {
     calViewToggleBtn.setAttribute('aria-expanded', String(isMonthMode));
@@ -913,6 +1063,7 @@ function renderCalendar() {
   }
   if (calPrevBtn) {
     calPrevBtn.setAttribute('aria-label', isMonthMode ? 'Vorheriges Jahr' : 'Vorheriger Monat');
+    calPrevBtn.disabled = calViewYear === today.y && (isMonthMode || calViewMonth === today.m - 1);
   }
   if (calNextBtn) {
     calNextBtn.setAttribute('aria-label', isMonthMode ? 'Nächstes Jahr' : 'Nächster Monat');
@@ -1018,6 +1169,7 @@ function renderCalendarMonths() {
     btn.textContent = label;
 
     const isCurrentMonth = calViewYear === todayParts.y && monthIdx === todayParts.m - 1;
+    btn.disabled = calViewYear === todayParts.y && monthIdx < todayParts.m - 1;
     const isActiveMonth = calViewYear === activeParts.y && monthIdx === activeParts.m - 1;
     if (isCurrentMonth) btn.classList.add('is-current');
     if (isActiveMonth) btn.classList.add('is-selected');
@@ -1028,6 +1180,7 @@ function renderCalendarMonths() {
       const focusedDay = parseIsoDate(calFocusedDate).d;
       const maxDay = new Date(calViewYear, calViewMonth + 1, 0).getDate();
       calFocusedDate = toIsoDate(new Date(calViewYear, calViewMonth, Math.min(focusedDay, maxDay)));
+      if (calFocusedDate < todayIso) calFocusedDate = todayIso;
       calMode = 'days';
       renderCalendar();
       focusCalendarDay(calFocusedDate);
@@ -1087,6 +1240,7 @@ if (calPrevBtn) {
       }
     }
     renderCalendar();
+    if (calPrevBtn.disabled) calViewToggleBtn.focus();
   });
 }
 
@@ -1109,7 +1263,7 @@ if (calViewToggleBtn) {
   calViewToggleBtn.addEventListener('click', () => {
     calMode = calMode === 'days' ? 'months' : 'days';
     renderCalendar();
-    if (calMode === 'months') (calMonthsGrid.querySelector('.is-selected') || calMonthsGrid.querySelector('button'))?.focus();
+    if (calMode === 'months') (calMonthsGrid.querySelector('.is-selected') || calMonthsGrid.querySelector('button:enabled'))?.focus();
   });
 }
 
@@ -1366,7 +1520,17 @@ todayBtn.addEventListener('click', () => {
 
 document.addEventListener('keydown', (e) => {
   if (e.key !== 'Escape') return;
-  if (isLaunching && bookingView.hidden) { isLaunching = false; clearTransitionTimers(); resetFeltCurtain(); stage.dataset.state = 'courts'; stage.dataset.hoveredCourt = ''; zones.forEach((zone) => { zone.classList.remove('is-launching'); window.OSKCourtRally?.resetCourt(zone.dataset.courtId); }); return; }
+  if (isLaunching && bookingView.hidden) {
+    isLaunching = false;
+    clearTransitionTimers();
+    resetFeltCurtain();
+    stage.dataset.state = 'courts';
+    stage.dataset.hoveredCourt = '';
+    portalHint.textContent = '';
+    zones.forEach(zone => zone.classList.remove('is-launching'));
+    window.OSKCourtRally?.resetCourt(activeCourtId);
+    return;
+  }
   if (bookingView.hidden) return;
   if (isLegendOpen()) {
     e.preventDefault();
@@ -1378,7 +1542,7 @@ document.addEventListener('keydown', (e) => {
     if (calMode === 'months') {
       calMode = 'days';
       renderCalendar();
-      focusCalendarDay(calFocusedDate);
+      calDaysGrid.querySelector('.cal-day[tabindex="0"]:enabled')?.focus();
     } else {
       closeDatePicker({ restoreFocus: true });
     }
@@ -1387,9 +1551,13 @@ document.addEventListener('keydown', (e) => {
   returnToCourts();
 });
 
-// Optional direct-preview query param (?preview=booking&court=1&slot=14:00) for rapid design review
+// A shared court URL should open the same court, with a way back to the portal.
 const params = new URLSearchParams(window.location.search);
-if (params.get('preview') === 'booking') {
+const courtHash = /^#buchen-platz-(\d+)$/.exec(location.hash);
+if (courtHash && COURTS.some(court => court.id === courtHash[1])) {
+  if (history.state?.view !== 'booking') history.replaceState(null, '', location.pathname + location.search);
+  showBookingView(courtHash[1]);
+} else if (params.get('preview') === 'booking') {
   const courtParam = params.get('court') || '1';
   const dateParam = params.get('date');
   if (dateParam && /^\d{4}-\d{2}-\d{2}$/.test(dateParam)) {

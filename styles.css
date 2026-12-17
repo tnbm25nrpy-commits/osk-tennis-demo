@@ -4,8 +4,8 @@
   --ink-hover: #171A21;
   --paper: #F4F1EA;
   --paper-muted: #B9B9B4;
-  --osk-red: #E3222E;
-  --osk-red-deep: #A8121C;
+  --osk-red: #e21225;
+  --osk-red-deep: #bc0e1e;
   --osk-blue: #269BCB;
   --osk-blue-deep: #126A8D;
   --signal-gold: #F5C451;
@@ -21,8 +21,8 @@
   --ball-ink-muted: #3A3214;
   --slot-height: 34px;
 
-  --font-display: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
-  --font-body: 'Inter', system-ui, -apple-system, sans-serif;
+  --font-display: 'Manrope', system-ui, -apple-system, sans-serif;
+  --font-body: 'Manrope', system-ui, -apple-system, sans-serif;
   --font-mono: ui-monospace, SFMono-Regular, Consolas, monospace;
   --ease-out-expo: cubic-bezier(0.16, 1, 0.3, 1);
 }
@@ -62,174 +62,6 @@ body {
   outline-offset: 3px;
 }
 
-/* Header */
-.site-header {
-  position: sticky;
-  top: 0;
-  z-index: 30;
-  background: rgba(8, 9, 11, 0.84);
-  backdrop-filter: blur(12px);
-  border-bottom: 1px solid rgba(42, 45, 50, 0.65);
-}
-
-.site-header__inner {
-  max-width: 1180px;
-  margin: 0 auto;
-  padding: 16px 24px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 24px;
-}
-
-.brand {
-  display: inline-flex;
-  align-items: center;
-  gap: 10px;
-  text-decoration: none;
-  color: var(--paper);
-  font-family: var(--font-display);
-  font-weight: 600;
-  font-size: 0.95rem;
-  letter-spacing: -0.01em;
-}
-
-.brand__mark {
-  width: 10px;
-  height: 10px;
-  border-radius: 2px;
-  background: var(--osk-red);
-  transform: rotate(45deg);
-}
-
-.site-nav {
-  display: flex;
-  align-items: center;
-  gap: 24px;
-}
-
-.site-nav a {
-  color: var(--paper-muted);
-  text-decoration: none;
-  font-size: 0.875rem;
-  font-weight: 500;
-  transition: color 180ms ease;
-}
-
-.site-nav a:hover,
-.site-nav a.is-active {
-  color: var(--paper);
-}
-
-/* Intro section (simulates the dark OSK site scrolling into the courts) */
-.osk-intro {
-  padding: 88px 24px 56px;
-}
-
-.osk-intro__inner {
-  max-width: 720px;
-  margin: 0 auto;
-  text-align: center;
-}
-
-.osk-intro__title {
-  margin: 0 0 16px;
-  font-family: var(--font-display);
-  font-size: clamp(2rem, 4vw, 3.25rem);
-  font-weight: 700;
-  letter-spacing: -0.03em;
-  line-height: 1.08;
-  text-wrap: balance;
-}
-
-.osk-intro__lead {
-  margin: 0 auto 28px;
-  max-width: 52ch;
-  color: var(--paper-muted);
-  font-size: 1rem;
-  line-height: 1.6;
-}
-
-.scroll-cue {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  padding: 10px 18px;
-  border-radius: 999px;
-  border: 1px solid var(--line);
-  color: var(--paper);
-  text-decoration: none;
-  font-size: 0.875rem;
-  font-weight: 500;
-  transition: border-color 200ms ease, background-color 200ms ease;
-}
-
-.scroll-cue:hover {
-  border-color: var(--paper-muted);
-  background: var(--ink-raised);
-}
-
-/* ================================================================
-   COURT PORTAL SECTION — DARK OSK FADING INTO SUNLIT CLAY COURTS
-   ================================================================ */
-.courts-only-main {
-  min-height: 100vh;
-  min-height: 100dvh;
-  display: flex;
-  flex-direction: column;
-  justify-content: center;
-  background: var(--ink);
-}
-
-.court-portal {
-  position: relative;
-  width: 100%;
-  padding-top: 28px;
-  padding-bottom: 24px;
-  background: var(--ink);
-}
-
-.court-portal__header {
-  position: relative;
-  z-index: 10;
-  text-align: center;
-  padding: 0 24px;
-  margin-bottom: -24px; /* Gently overlaps into the dark top fade */
-}
-
-.court-portal__heading {
-  margin: 0;
-  font-family: var(--font-display);
-  font-size: clamp(2.25rem, 4.8vw, 3.85rem);
-  font-weight: 600;
-  letter-spacing: -0.02em;
-  word-spacing: 0.04em;
-  line-height: 1.04;
-  color: var(--paper);
-  text-wrap: balance;
-}
-
-.court-portal__hint {
-  margin: 12px 0 0;
-  font-size: 0.9375rem;
-  color: var(--paper-muted);
-  letter-spacing: -0.005em;
-}
-
-/* Full-bleed stage capped cleanly on ultrawide & 100vh desktop screens */
-.court-stage {
-  --focus-zoom: 0;
-  --focus-shift-x: 0%;
-  --focus-shift-y: 0%;
-  position: relative;
-  width: 100%;
-  max-width: min(1520px, max(960px, calc((100vh - 170px) * 16 / 9)));
-  margin: 0 auto;
-  aspect-ratio: 16 / 9;
-  overflow: hidden;
-  background: var(--ink);
-}
-
 .court-stage.is-impact-shake {
   animation: courtImpactShake 180ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
@@ -255,21 +87,6 @@ body {
   }
 }
 
-/* Media wrapper: strictly 16:9 locked so the physics canvas aligns pixel-for-pixel with the clay lines */
-.court-stage__media {
-  position: absolute;
-  top: 50%;
-  left: 50%;
-  height: 100%;
-  aspect-ratio: 16 / 9;
-  transform: translate(
-      calc(-50% + var(--focus-shift-x)),
-      calc(-50% + var(--focus-shift-y))
-    )
-    scale(calc(1.07 + var(--focus-zoom)));
-  transform-origin: center center;
-}
-
 .court-stage__still,
 .court-stage__canvas {
   position: absolute;
@@ -285,6 +102,10 @@ body {
 
 .court-stage__canvas {
   pointer-events: none;
+}
+
+.launch-overlay-canvas[hidden] {
+  display: none;
 }
 
 .launch-overlay-canvas {
@@ -352,7 +173,7 @@ body {
 .felt-transition-curtain.is-lifting {
   transform: translate3d(0, var(--curtain-target-y, -88vh), 0);
   opacity: 1;
-  transition: transform 560ms cubic-bezier(0.22, 1, 0.36, 1);
+  transition: transform 280ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .felt-transition-curtain.is-closing-drop {
@@ -403,38 +224,7 @@ body {
     )
     rotate(0rad)
     scale(1);
-  transition: transform 560ms cubic-bezier(0.22, 1, 0.36, 1);
-}
-
-/* Multi-layer dark OSK fade:
-   - Top & bottom melt smoothly into #08090B
-   - Left & right softly restrain the pine landscape so the sunlit courts glow at center */
-.court-stage__fade {
-  position: absolute;
-  inset: 0;
-  z-index: 2;
-  pointer-events: none;
-  background:
-    linear-gradient(
-      to bottom,
-      #08090B 0%,
-      rgba(8, 9, 11, 0.72) 9%,
-      rgba(8, 9, 11, 0) 24%,
-      rgba(8, 9, 11, 0) 78%,
-      rgba(8, 9, 11, 0.78) 92%,
-      #08090B 100%
-    ),
-    linear-gradient(
-      to right,
-      #08090B 0%,
-      rgba(8, 9, 11, 0.85) 6%,
-      rgba(8, 9, 11, 0.25) 14%,
-      rgba(8, 9, 11, 0) 21%,
-      rgba(8, 9, 11, 0) 79%,
-      rgba(8, 9, 11, 0.25) 86%,
-      rgba(8, 9, 11, 0.85) 94%,
-      #08090B 100%
-    );
+  transition: transform 280ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 /* Soft feathered half-stage veils: gently recede the non-hovered court without hard edges */
@@ -443,7 +233,7 @@ body {
   top: 0;
   bottom: 0;
   width: 53%;
-  z-index: 3;
+  z-index: 1;
   pointer-events: none;
   opacity: 0;
   transition: opacity 220ms ease-out;
@@ -499,20 +289,10 @@ body {
   -webkit-tap-highlight-color: transparent;
 }
 
-/* Calibrated to hug the 1.07x scaled court lines symmetrically */
-.court-zone--left {
-  left: 17.6%;
-  width: 28.6%;
-}
-
-.court-zone--right {
-  right: 17.5%;
-  width: 28.6%;
-}
-
 .court-zone:focus-visible {
-  outline: 2px solid var(--signal-gold);
-  outline-offset: 2px;
+  outline: 3px solid white;
+  outline-offset: 0;
+  box-shadow: inset 0 0 0 3px var(--ink);
 }
 
 /* GPU-composited warm alpine sunlight sheen tracking the pointer over the active court */
@@ -544,6 +324,9 @@ body {
     transparent 70%
   );
   transform: translate3d(var(--mx, 50%), var(--my, 50%), 0);
+}
+
+.court-stage:not([data-state="launching"]) .court-zone:hover .court-zone__sheen::after {
   will-change: transform;
 }
 
@@ -610,198 +393,6 @@ body {
 /* On keyboard focus, the single gold outline replaces the inner corner frame to avoid nested boxes */
 .court-zone:focus-visible .court-zone__frame {
   opacity: 0;
-}
-
-/* Smoked-obsidian frosted glass pill — anchored cleanly above top baseline in dark run-off strip */
-.court-zone__badge {
-  position: absolute;
-  top: -6.5%;
-  left: 50%;
-  z-index: 2;
-  display: inline-flex;
-  align-items: center;
-  gap: 9px;
-  padding: 9px 16px 9px 14px;
-  border-radius: 999px;
-  background: linear-gradient(
-    180deg,
-    rgba(26, 20, 15, 0.78) 0%,
-    rgba(12, 10, 9, 0.86) 100%
-  );
-  -webkit-backdrop-filter: blur(16px) saturate(165%);
-  backdrop-filter: blur(16px) saturate(165%);
-  border: 1px solid rgba(255, 244, 224, 0.18);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 249, 238, 0.3),
-    inset 0 -1px 0 rgba(0, 0, 0, 0.35),
-    0 14px 34px -6px rgba(4, 3, 2, 0.52),
-    0 3px 8px rgba(4, 3, 2, 0.28);
-  color: #FAF7F2;
-  pointer-events: none;
-  opacity: 0;
-  transform: translate3d(-50%, 8px, 0) scale(0.96);
-  filter: blur(4px);
-  /* Crisp exit timing when pointer leaves */
-  transition:
-    opacity 140ms ease-out,
-    transform 140ms ease-out,
-    filter 140ms ease-out;
-}
-
-.court-zone__badge::before {
-  content: '';
-  position: absolute;
-  top: 0;
-  left: 18%;
-  right: 18%;
-  height: 1px;
-  background: linear-gradient(
-    90deg,
-    transparent 0%,
-    rgba(255, 248, 230, 0.55) 50%,
-    transparent 100%
-  );
-  pointer-events: none;
-}
-
-.court-zone:focus-visible .court-zone__badge {
-  opacity: 1;
-  transform: translate3d(-50%, 0, 0) scale(1);
-  filter: blur(0px);
-  transition:
-    opacity 260ms var(--ease-out-expo),
-    transform 280ms var(--ease-out-expo),
-    filter 240ms var(--ease-out-expo);
-}
-
-.court-zone:active .court-zone__badge {
-  transform: translate3d(-50%, 1px, 0) scale(0.965);
-  transition: transform 90ms ease-out;
-}
-
-.court-zone:active .court-zone__frame {
-  transform: scale(0.992);
-  transition: transform 90ms ease-out;
-}
-
-.court-zone__dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--signal-gold);
-  box-shadow: 0 0 0 2.5px rgba(245, 196, 81, 0.2);
-  flex-shrink: 0;
-}
-
-.court-zone__name {
-  font-family: var(--font-display);
-  font-size: 0.85rem;
-  font-weight: 600;
-  letter-spacing: -0.005em;
-  word-spacing: 0.08em;
-  color: #FAF7F2;
-  white-space: nowrap;
-}
-
-.court-zone__divider {
-  width: 1px;
-  height: 12px;
-  background: rgba(255, 244, 224, 0.22);
-  flex-shrink: 0;
-}
-
-.court-zone__action {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  font-family: var(--font-display);
-  font-size: 0.8rem;
-  font-weight: 500;
-  letter-spacing: 0.01em;
-  color: var(--signal-gold);
-  white-space: nowrap;
-}
-
-.court-zone__arrow {
-  flex-shrink: 0;
-  opacity: 0.72;
-  transform: translate3d(-3px, 0, 0);
-  transition:
-    transform 140ms ease-out,
-    opacity 140ms ease-out;
-}
-
-.court-zone:focus-visible .court-zone__arrow {
-  opacity: 1;
-  transform: translate3d(1px, 0, 0);
-  transition:
-    transform 260ms var(--ease-out-expo) 45ms,
-    opacity 220ms ease-out 45ms;
-}
-
-/* Footer metadata under the courts */
-.court-portal__footer {
-  position: relative;
-  z-index: 10;
-  margin-top: -12px;
-  padding: 0 24px;
-  text-align: center;
-}
-
-.court-meta {
-  display: inline-flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: center;
-  gap: 12px 16px;
-  font-size: 0.875rem;
-  color: var(--paper-muted);
-  font-variant-numeric: tabular-nums;
-}
-
-.court-meta__sep {
-  width: 3px;
-  height: 3px;
-  border-radius: 50%;
-  background: var(--line);
-}
-
-/* Landing page legal footer */
-.site-footer {
-  border-top: 1px solid rgba(42, 45, 50, 0.55);
-  background: var(--ink);
-  padding: 18px clamp(20px, 4vw, 48px);
-}
-
-.site-footer__inner {
-  max-width: 1200px;
-  margin: 0 auto;
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px 20px;
-  font-size: 0.78rem;
-  color: var(--paper-muted);
-}
-
-.site-footer__links {
-  display: inline-flex;
-  align-items: center;
-  gap: 18px;
-}
-
-.site-footer__links a {
-  color: var(--paper-muted);
-  text-decoration: none;
-  transition: color 160ms ease;
-}
-
-.site-footer__links a:hover,
-.site-footer__links a:focus-visible {
-  color: var(--paper);
-  text-decoration: underline;
-  text-underline-offset: 3px;
 }
 
 .court-stage[data-state="launching"] .court-stage__veil {
@@ -871,16 +462,16 @@ body {
 
 .booking-page.is-entering .booking-felt-header__left,
 .booking-page.is-entering .booking-felt-header__right {
-  animation: feltHeaderSettle 300ms var(--ease-out-expo) 260ms both;
+  animation: feltHeaderSettle 200ms var(--ease-out-expo) 80ms both;
 }
 
 .booking-page.is-entering .schedule-panel {
-  animation: calendarPanelRise 380ms var(--ease-out-expo) 0ms both;
+  animation: calendarPanelRise 280ms var(--ease-out-expo) both;
 }
 
 .booking-page.is-entering .selection-bar,
 .booking-page.is-entering .booking-bottom-bar {
-  animation: selectionBarRise 340ms var(--ease-out-expo) 0ms both;
+  animation: selectionBarRise 260ms var(--ease-out-expo) both;
 }
 
 @keyframes feltHeaderSettle {
@@ -2017,47 +1608,6 @@ body {
 
 /* Mobile adjustments */
 @media (max-width: 768px) {
-  .site-nav {
-    display: none;
-  }
-
-  .osk-intro {
-    padding: 56px 20px 36px;
-  }
-
-  .court-portal__header {
-    margin-bottom: 12px;
-  }
-
-  .court-stage {
-    aspect-ratio: 4 / 3;
-  }
-
-  .court-stage__media {
-    transform: translate(
-        calc(-50% + var(--focus-shift-x)),
-        calc(-50% + var(--focus-shift-y))
-      )
-      scale(calc(1.14 + var(--focus-zoom)));
-  }
-
-  .court-zone__badge {
-    padding: 8px 13px;
-    gap: 7px;
-  }
-
-  .court-zone__name {
-    font-size: 0.8rem;
-  }
-
-  .court-zone__action {
-    font-size: 0.76rem;
-  }
-
-  .court-portal__footer {
-    margin-top: 12px;
-  }
-
   /* Booking page mobile */
   .booking-felt-header {
     min-height: auto;
@@ -2382,7 +1932,7 @@ body {
 .booking-court-card__body { padding: 22px; }
 .booking-court-card__heading { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
 .booking-court-card__heading :is(h3, h4) { margin: 5px 0 0; font: 700 1.65rem/1.1 var(--font-display); letter-spacing: -.05em; }
-.court-switcher { display: grid; grid-template-columns: repeat(2, 1fr); gap: 5px; padding: 4px; margin-top: 20px; border: 1px solid var(--border-chalk); border-radius: 11px; background: #160f0c; }
+.court-switcher { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 5px; padding: 4px; margin-top: 20px; border: 1px solid var(--border-chalk); border-radius: 11px; background: #160f0c; }
 .court-switcher button { min-height: 38px; border: 0; border-radius: 7px; background: transparent; color: var(--text-muted); font: 700 .78rem var(--font-body); cursor: pointer; }
 .court-switcher button.is-active { background: #513022; color: #fff4eb; }
 .court-switcher button:focus-visible { outline: 2px solid var(--accent-felt); outline-offset: 2px; }
@@ -2703,7 +2253,6 @@ body {
 
 /* Accessibility and responsive corrections */
 [hidden] { display: none !important; }
-html { scrollbar-gutter: stable; }
 body { min-height: 100dvh; }
 button, a { touch-action: manipulation; }
 .cal-week, .cal-cell { display: contents; }
@@ -2748,52 +2297,6 @@ button, a { touch-action: manipulation; }
     transform: translate3d(0, 0, 0);
     transition: transform 300ms var(--ease-out-expo);
   }
-  .court-stage:not([data-state="launching"]) .court-zone:hover .court-zone__badge {
-    opacity: 1;
-    transform: translate3d(-50%, 0, 0) scale(1);
-    filter: blur(0px);
-    transition:
-      opacity 260ms var(--ease-out-expo),
-      transform 280ms var(--ease-out-expo),
-      filter 240ms var(--ease-out-expo);
-  }
-  .court-stage:not([data-state="launching"]) .court-zone:hover .court-zone__arrow {
-    opacity: 1;
-    transform: translate3d(1px, 0, 0);
-    transition:
-      transform 260ms var(--ease-out-expo) 45ms,
-      opacity 220ms ease-out 45ms;
-  }
-  .court-stage:not([data-state="launching"]) .court-zone:hover:active .court-zone__badge {
-    transform: translate3d(-50%, 1px, 0) scale(0.965);
-    transition: transform 90ms ease-out;
-  }
-  .court-stage:not([data-state="launching"]) .court-zone:hover:active .court-zone__frame {
-    transform: scale(0.992);
-    transition: transform 90ms ease-out;
-  }
-}
-@media (hover: none), (pointer: coarse) {
-  .court-zone__badge {
-    opacity: 1;
-    transform: translate3d(-50%, 0, 0);
-    filter: none;
-    min-height: 40px;
-  }
-  .court-zone__arrow {
-    opacity: 0.92;
-    transform: none;
-  }
-}
-@media (max-width: 640px) {
-  .court-zone__divider,
-  .court-zone__action-text {
-    display: none;
-  }
-  .court-zone__badge {
-    padding: 6px 11px;
-    gap: 6px;
-  }
 }
 @media (max-width: 960px) {
   .booking-workspace { grid-template-columns: 1fr; }
@@ -2803,12 +2306,6 @@ button, a { touch-action: manipulation; }
   .cal-popover { position: fixed; position-anchor: auto; position-area: none; inset: 0; margin: auto; height: fit-content; max-height: calc(100dvh - 24px); overflow-y: auto; overscroll-behavior: contain; }
 }
 @media (max-width: 768px) {
-  .site-nav { display: flex; }
-  .site-nav a:not([href="#platz-buchen"]) { display: none; }
-  .site-nav a { display: inline-flex; align-items: center; min-height: 44px; }
-  .court-zone--left { left: 5.5%; width: 37.5%; }
-  .court-zone--right { right: 5.5%; width: 37.5%; }
-  .court-zone__badge { top: -8.2%; min-height: 30px; padding: 6px 11px; }
   .date-strip__day span { font-size: .75rem; }
 }
 @media (max-width: 768px), (pointer: coarse) {
@@ -3194,7 +2691,7 @@ html { scroll-behavior: auto; }
   .court-zone__frame,
   .court-zone__corner,
   .court-zone__arrow { transform: none !important; filter: none !important; }
-  .court-zone__badge { transform: translate3d(-50%, 0, 0) !important; filter: none !important; }
+  .court-zone__badge { transform: translate(-50%, -50%) !important; filter: none !important; }
 
   .booking-mountain-fill {
     opacity: 1 !important;

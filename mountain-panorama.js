@@ -210,6 +210,12 @@
     }, REMOVE_INSTANCE_MS);
   }
 
+  function stop() {
+    clearAllTimers();
+    isRunning = false;
+    clearScene();
+  }
+
   function showStatic() {
     if (!svg) mount();
     if (!svg || !sceneGroup) return;
@@ -328,21 +334,31 @@
     if (prefersReducedMotion()) {
       showStatic();
     } else {
-      playOnce();
+      var bookingEl = global.document.getElementById('court-booking');
+      if (!bookingEl || !bookingEl.hidden) {
+        playOnce();
+      }
     }
 
     return svg;
   }
 
-  if (global.document.readyState === 'loading') {
-    global.document.addEventListener('DOMContentLoaded', function () { mount(); }, { once: true });
-  } else {
+  function maybeAutoMount() {
+    var bookingEl = global.document.getElementById('court-booking');
+    if (bookingEl && bookingEl.hidden) return;
     mount();
+  }
+
+  if (global.document.readyState === 'loading') {
+    global.document.addEventListener('DOMContentLoaded', maybeAutoMount, { once: true });
+  } else {
+    maybeAutoMount();
   }
 
   global.OSKMountainPanorama = {
     mount: mount,
     playOnce: playOnce,
+    stop: stop,
     showStatic: showStatic
   };
 })(window);

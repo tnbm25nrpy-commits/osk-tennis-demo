@@ -18,6 +18,7 @@
   let ctx = canvas.getContext('2d', { alpha: true });
   const lctx = launchCanvas ? launchCanvas.getContext('2d', { alpha: true }) : ctx;
   const reducedMotionQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
+  let paused = false;
   let prefersReducedMotion = reducedMotionQuery.matches;
 
   // Exact normalized court geometry matching courts-empty.jpg (16:9)
@@ -48,6 +49,11 @@
   const PLAYER_SCALE = 1.42;   // Matches true photographic player scale in drone plate
   const CAM_Z_TO_Y = 0.21;     // ~78° overhead drone camera foreshortening
   const SHADOW_Z_SCALE = 1.28; // Matches real net-post & player shadow lengths
+  // Player feet envelope (court u/v): keeps every player inside the visible stage, clear of the dark .court-stage__fade edges
+  const PLAYER_MAX_U = 1.16;
+  const PLAYER_MAX_V = 1.12;
+  // Deepest ground-stroke contact behind the baseline (receiver stands ~0.05 further back => PLAYER_MAX_V)
+  const STRIKE_MAX_V = PLAYER_MAX_V - 0.05;
 
   const lerp = (a, b, t) => a + (b - a) * t;
   const clamp = (v, min, max) => Math.max(min, Math.min(max, v));
@@ -89,7 +95,9 @@
 
   const grainPatternCache = new WeakMap();
 
-  function applyPhotoGrainToCanvas(targetCtx, w, h, alpha = 0.105) {
+  // Optional `rect` ({x, y, w, h} in the context's user space) limits the fill to a sub-rectangle.
+  // The pattern origin stays at canvas 0,0 so the grain alignment is identical to a full fill.
+  function applyPhotoGrainToCanvas(targetCtx, w, h, alpha = 0.105, rect = null) {
     if (!targetCtx || w <= 0 || h <= 0 || alpha <= 0) return;
     let pattern = grainPatternCache.get(targetCtx);
     if (!pattern) {
@@ -101,17 +109,31 @@
     targetCtx.globalCompositeOperation = 'source-atop';
     targetCtx.globalAlpha = alpha;
     targetCtx.fillStyle = pattern;
-    targetCtx.fillRect(0, 0, w, h);
+    if (rect) targetCtx.fillRect(rect.x, rect.y, rect.w, rect.h);
+    else targetCtx.fillRect(0, 0, w, h);
     targetCtx.restore();
   }
 
-  function compositePhotoLayer(destCtx, srcCanvas, w, h, blurPx = 0.5) {
+  // Optional `rect` ({x, y, w, h} in user space of the w x h area) composites only that part of the layer.
+  function compositePhotoLayer(destCtx, srcCanvas, w, h, blurPx = 0.5, rect = null) {
     if (!destCtx || !srcCanvas || w <= 0 || h <= 0) return;
     destCtx.save();
     if ('filter' in destCtx && blurPx > 0) {
       destCtx.filter = `blur(${blurPx}px)`;
     }
-    destCtx.drawImage(srcCanvas, 0, 0, w, h);
+    if (rect) {
+      const kx = srcCanvas.width / w;
+      const ky = srcCanvas.height / h;
+      const sx0 = Math.max(0, Math.floor(rect.x * kx));
+      const sy0 = Math.max(0, Math.floor(rect.y * ky));
+      const sx1 = Math.min(srcCanvas.width, Math.ceil((rect.x + rect.w) * kx));
+      const sy1 = Math.min(srcCanvas.height, Math.ceil((rect.y + rect.h) * ky));
+      if (sx1 > sx0 && sy1 > sy0) {
+        destCtx.drawImage(srcCanvas, sx0, sy0, sx1 - sx0, sy1 - sy0, sx0 / kx, sy0 / ky, (sx1 - sx0) / kx, (sy1 - sy0) / ky);
+      }
+    } else {
+      destCtx.drawImage(srcCanvas, 0, 0, w, h);
+    }
     if ('filter' in destCtx) {
       destCtx.filter = 'none';
     }
@@ -347,9 +369,11 @@
 
   function getSunShadedPalette(p, sunFactor) {
     const sf = clamp(sunFactor === undefined ? 1 : sunFactor, 0, 1);
+    const palKey = sf >= 0.99 ? 255 : Math.round(sf * 255);
+    if (p._sunPalKey === palKey && p._sunPal) return p._sunPal;
     const baseSock = p.isGroundsman ? '#22252A' : '#E2D6C3';
     if (sf >= 0.99) {
-      return {
+      const fullSunPal = {
         shirtLit: p.shirtLit,
         shirtMid: p.shirtMid,
         shirtDark: p.shirtDark,
@@ -374,11 +398,14 @@
         sockColor: baseSock,
         gripColor: '#DDD0BC',
       };
+      p._sunPalKey = palKey;
+      p._sunPal = fullSunPal;
+      return fullSunPal;
     }
     const lit = (c, mid) => shadeHexForSun(c, sf, mid, 0.48, 0.56, 0.59, 0.67);
     const mid = (c) => shadeHexForSun(c, sf, null, 0, 0.59, 0.62, 0.70);
     const dark = (c) => shadeHexForSun(c, sf, null, 0, 0.68, 0.71, 0.78);
-    return {
+    const shadedPal = {
       shirtLit: lit(p.shirtLit, p.shirtMid),
       shirtMid: mid(p.shirtMid),
       shirtDark: dark(p.shirtDark),
@@ -416,6 +443,9 @@
       sockColor: p.isGroundsman ? dark(baseSock) : lit(baseSock, '#B8AB98'),
       gripColor: lit('#DDD0BC', '#B5A894'),
     };
+    p._sunPalKey = palKey;
+    p._sunPal = shadedPal;
+    return shadedPal;
   }
 
   // =========================================================================
@@ -733,6 +763,14 @@
     };
   }
 
+  // Project a ball with the same camera lift as the 3D player pose. Its shadow
+  // remains on the ground; only the visible ball/trail follows its altitude.
+  function ballToNorm(court, u, v, z, w, h, scale = w / 1600) {
+    const ground = courtToNorm(court, u, v);
+    const liftNorm = (Math.max(0, z) * 24.5 * CAM_Z_TO_Y * PLAYER_SCALE * scale) / h;
+    return { nx: ground.nx, ny: ground.ny - liftNorm };
+  }
+
   function createPlayer(opts) {
     const preset = opts.preset || CHARACTER_PRESETS.blueLeftyCap;
     return {
@@ -770,6 +808,7 @@
       adjustStepBlend: 0,
       netStanceBlend: opts.role === 'net' ? 1 : 0,
       timeSinceHit: 99,
+      ballTouches: 0,
       recoveryPending: false,
       recoveryTargetU: opts.u,
       recoveryTargetV: opts.v,
@@ -783,7 +822,6 @@
       slideVelV: 0,
       slideDustAccum: 0,
       slideCooldown: 0,
-      activeSlideMark: null,
       // Serve & point-end walk-back posture states
       servePose: null, // null | 'bounce' | 'toss' | 'trophy' | 'swing'
       servePoseT: 0,
@@ -882,7 +920,6 @@
       p.recoveryPending = false;
       p.slideTimer = 0;
       p.slideIntensity = 0;
-      p.activeSlideMark = null;
       p.splitStepTimer = 0;
       p.splitStepHop = 0;
       p.prepAmount = 0;
@@ -905,7 +942,6 @@
       sim.ball.u = server.u + tossOffU;
       sim.ball.v = server.v - server.side * 0.06;
       sim.ball.z = 0.92;
-      sim.ball.trail.length = 0;
     }
     return { server, receiver };
   }
@@ -991,13 +1027,12 @@
     const sim = {
       court,
       players,
-      ball: { u: 0, v: 0, z: 0.95, trail: [] },
+      ball: { u: 0, v: 0, z: 0.95, exposure: 0 },
       shot: null,
       lastShot: null,
       dust: [],
       dustPuffs: [],
       scuffs: [],
-      slideMarks: [],
       clock: initialDelay,
       lastHitter: players[court.mode === 'doubles' ? 2 : 1],
       pendingLaunch: null, // Queued when user clicks this court
@@ -1072,20 +1107,24 @@
     stageEl.style.setProperty('--focus-shift-y', '0%');
   }
 
-  // Dynamic coherent speedup across both courts while a click is pending (so worst-case
-  // bottom-player clicks stay within a tight wait budget), followed by a velocity-continuous
-  // deep slow-mo deceleration right before the top player strikes.
-  const PENDING_SPEEDUP_MIN = 1.65;
-  const PENDING_SPEEDUP_MAX = 3.4;
-  const PENDING_WAIT_BUDGET = 0.48; // Target max real-time wait before focus charge starts
+  // Keep the world at 1x while the selected court's ball naturally reaches its top player,
+  // then ease into a velocity-continuous deep slow-mo charge.
   const CHARGE_TRIGGER_WINDOW = 0.28;
-  const CHARGE_SLOWMO_EXP = 3.6;
+  const CHARGE_SLOWMO_EXP = 1.8;
   const CHARGE_STRIKE_START = 0.78;
   const SWING_CONTACT_PROGRESS = 0.25;
+  const SERVE_WHIP_WINDOW = 0.16;
 
   function estimateSimTimeToCharge(sim) {
     const shot = sim.shot;
-    if (!shot || !shot.receiver) return 0;
+    const livePhase = sim.pointPhase === 'rally' && shot && shot.receiver;
+    if (!livePhase) {
+      // ensureLiveShotForBookingLaunch feeds a normal bottom-to-top shot. Use its
+      // midpoint flight estimate without mutating this court while comparing choices.
+      const feedFlight = sim.court.mode === 'doubles' ? 0.42 : 0.46;
+      const feedPost = sim.court.mode === 'doubles' ? 0 : 0.20;
+      return Math.max(0, feedFlight + feedPost - CHARGE_TRIGGER_WINDOW);
+    }
     const remCurrent = Math.max(0, shot.tFlight + shot.tPost - shot.elapsed);
     if (shot.receiver.side === -1) {
       return Math.max(0, remCurrent - CHARGE_TRIGGER_WINDOW);
@@ -1095,23 +1134,23 @@
     return remCurrent + fastReturnPreCharge;
   }
 
+  function chooseBookingLaunchSim(clickedSim) {
+    const estimates = sims.map((sim) => ({ sim, time: estimateSimTimeToCharge(sim) }));
+    const best = estimates.reduce((a, b) => (b.time < a.time ? b : a));
+    const clicked = estimates.find((entry) => entry.sim === clickedSim);
+    // Avoid surprising flips for practically identical trajectories.
+    return clicked && clicked.time <= best.time + 0.1 ? clicked.sim : best.sim;
+  }
+
   function createPendingLaunch(sim, callbacks) {
     if (sim.shot?.receiver?.side === -1) {
-      const target = getLaunchContactTarget(sim, sim.shot);
+      const target = fitLiveShotToStance(sim, sim.shot);
       sim.shot.receiver.targetU = target.u;
       sim.shot.receiver.targetV = target.v;
     }
-    const estSim = estimateSimTimeToCharge(sim);
-    const targetSpeedup = clamp(
-      estSim / PENDING_WAIT_BUDGET,
-      PENDING_SPEEDUP_MIN,
-      PENDING_SPEEDUP_MAX
-    );
     return {
       callbacks,
       elapsed: 0,
-      targetSpeedup,
-      currentSpeedup: 1,
       zoom: 0,
       shiftX: 0,
       shiftY: 0,
@@ -1123,8 +1162,19 @@
     };
   }
 
-  function getChargeTimeScale(chargeT, startSpeedup = PENDING_SPEEDUP_MIN) {
+  function getChargeTimeScale(chargeT, startSpeedup = 1) {
     return Math.max(0.05, startSpeedup * Math.pow(1 - clamp(chargeT, 0, 1), CHARGE_SLOWMO_EXP - 1));
+  }
+
+  // Torso twist the swing model settles on at SWING_CONTACT_PROGRESS (mirrors targetTwist in updateSim).
+  // The stance solve and the pre-contact blend share it so the racket head is where the solve assumed.
+  function getContactTorsoTwist(p) {
+    const isForehand = (p.swingSide || 1) * (p.handedness || 1) > 0;
+    const coilMag = p.isVolleyStroke ? 0.48 : isForehand ? 0.86 : 0.90;
+    const finishMag = p.isVolleyStroke ? -0.28 : -0.58;
+    const uncoil = 1 - Math.pow(1 - SWING_CONTACT_PROGRESS, 2.8);
+    if (p.isServeSwing) return (p.handedness || 1) * lerp(0.90, -0.60, uncoil);
+    return p.swingSide * lerp(coilMag, finishMag, uncoil);
   }
 
   function getLaunchContactTarget(sim, shot) {
@@ -1137,6 +1187,7 @@
       ...player,
       facing: contactFacing,
       swingTimer: player.swingDuration * (1 - SWING_CONTACT_PROGRESS),
+      torsoTwist: getContactTorsoTwist({ ...player, isServeSwing: false }),
       prepAmount: 0,
       prepTurn: 0,
       strideBlend: 0,
@@ -1145,12 +1196,87 @@
       servePose: null,
       isServeSwing: false,
       walkBackMode: false,
+      pointReaction: null,
+      pointReactionAge: 0,
     };
-    const contactPose = computePlayerPose(contactPlayer, 0, 0, PLAYER_SCALE);
-    const racketContact = contactPose.projCam(contactPose.racketHead);
     const courtWidth = (sim.court.xRight - sim.court.xLeft) * 0.5 * 1600;
     const courtHeight = (sim.court.yBottom - sim.court.yTop) * 0.5 * 900;
-    return { u: shot.strikeU - racketContact.x / courtWidth, v: shot.strikeV - racketContact.y / courtHeight, facing: contactFacing };
+    const ballLift = Math.max(0, shot.strikeZ || 0) * 24.5 * CAM_Z_TO_Y * PLAYER_SCALE;
+    const solve = (netStanceBlend) => {
+      const contactPose = computePlayerPose({ ...contactPlayer, netStanceBlend }, 0, 0, PLAYER_SCALE);
+      const racketContact = contactPose.projCam(contactPose.racketHead);
+      return {
+        u: shot.strikeU - racketContact.x / courtWidth,
+        v: shot.strikeV - (racketContact.y + ballLift) / courtHeight,
+      };
+    };
+    // The racket sits differently in the net-ready posture (updateSim wantsNetStance), so solve for the posture
+    // the player will actually be in at the stance: net role, or a singles player inside |v| < 0.60.
+    const first = solve(player.netStanceBlend || 0);
+    const wantsNet = player.role === 'net' || (sim.court.mode === 'singles' && Math.abs(first.v) < 0.60) ? 1 : 0;
+    const solved = wantsNet === Math.round(player.netStanceBlend || 0) ? first : solve(wantsNet);
+    return { u: solved.u, v: solved.v, facing: contactFacing };
+  }
+
+  // The solved stance stands ~1.2 m behind the strike point (racket reach), so a strike near the back
+  // fence would need a stance outside the player envelope and the clamp would pull the racket off the
+  // ball. Shift the strike inward instead so the solved stance always fits; returns that stance.
+  function fitStrikeToStance(sim, receiver, strike, moveTime = Infinity) {
+    let target = getLaunchContactTarget(sim, { receiver, strikeU: strike.u, strikeV: strike.v, strikeZ: strike.z });
+    const cu = clamp(target.u, -PLAYER_MAX_U + 0.01, PLAYER_MAX_U - 0.01);
+    const cv = clamp(target.v, -PLAYER_MAX_V + 0.01, PLAYER_MAX_V - 0.01);
+    if (cu !== target.u || cv !== target.v) {
+      strike.u += cu - target.u;
+      strike.v += cv - target.v;
+      target = { ...target, u: cu, v: cv };
+    }
+    // A ball the receiver cannot physically reach (sprint cap ~1.5 x speed over the time left) would leave the
+    // racket short of it: pull the strike point toward the receiver by the unreachable part instead.
+    const maxRun = receiver.speed * 1.5 * Math.max(0.05, moveTime);
+    const gapU = target.u - receiver.u;
+    const gapV = target.v - receiver.v;
+    const gap = Math.hypot(gapU, gapV);
+    if (gap > maxRun) {
+      const k = maxRun / gap;
+      const du = gapU * (1 - k);
+      const dv = gapV * (1 - k);
+      strike.u -= du;
+      strike.v -= dv;
+      target = { ...target, u: target.u - du, v: target.v - dv };
+    }
+    return target;
+  }
+
+  // Live-shot variant for the booking launch (winner made playable, charge start). Before the bounce a groundstroke's
+  // ball path does not depend on the strike point, so it can still be pulled inward without moving the ball.
+  function fitLiveShotToStance(sim, shot) {
+    if (shot.bounced || shot.isVolley) return getLaunchContactTarget(sim, shot);
+    const fit = { u: shot.strikeU, v: shot.strikeV, z: shot.strikeZ };
+    const target = fitStrikeToStance(sim, shot.receiver, fit);
+    shot.strikeU = fit.u;
+    shot.strikeV = fit.v;
+    return target;
+  }
+
+  function getServeContactPoint(sim, server) {
+    const contactPlayer = {
+      ...server,
+      torsoTwist: getContactTorsoTwist({ ...server, isServeSwing: true }),
+      swingTimer: server.swingDuration * (1 - SWING_CONTACT_PROGRESS),
+      prepAmount: 0,
+      prepTurn: 0,
+      isServeSwing: true,
+      servePose: 'swing',
+      walkBackMode: false,
+      pointReaction: null,
+      pointReactionAge: 0,
+    };
+    const pose = computePlayerPose(contactPlayer, 0, 0, PLAYER_SCALE);
+    const racket = pose.projCam(pose.racketHead);
+    const courtWidth = (sim.court.xRight - sim.court.xLeft) * 0.5 * 1600;
+    const courtHeight = (sim.court.yBottom - sim.court.yTop) * 0.5 * 900;
+    const lift = (sim.serveToss?.strikeZ || 2.15) * 24.5 * CAM_Z_TO_Y * PLAYER_SCALE;
+    return { u: server.u + racket.x / courtWidth, v: server.v + (racket.y + lift) / courtHeight };
   }
 
   function ensureLiveShotForBookingLaunch(sim) {
@@ -1163,11 +1289,12 @@
 
     sim.players.forEach((p) => {
       p.walkBackMode = false;
+      p.pointReaction = null;
+      p.pointReactionAge = 0;
       p.servePose = null;
       p.isServeSwing = false;
       p.slideTimer = 0;
       p.slideIntensity = 0;
-      p.activeSlideMark = null;
       p.recoveryPending = false;
     });
 
@@ -1178,8 +1305,9 @@
         if (sim.shot.isWinner) {
           sim.shot.isWinner = false;
           const r = sim.shot.receiver;
-          r.targetU = sim.shot.strikeU - r.swingSide * r.side * 0.08;
-          r.targetV = sim.shot.strikeV + r.side * 0.05;
+          const target = fitLiveShotToStance(sim, sim.shot);
+          r.targetU = target.u;
+          r.targetV = target.v;
         }
         return;
       }
@@ -1222,7 +1350,7 @@
       peakZ = rand(1.52, 1.85);
     }
 
-    hitter.swingTimer = hitter.swingDuration;
+    hitter.swingTimer = hitter.swingDuration * (1 - SWING_CONTACT_PROGRESS);
     hitter.prepAmount = 0;
     hitter.prepTurn = 0;
     hitter.timeSinceHit = 0;
@@ -1231,6 +1359,15 @@
     receiver.isVolleyStroke = isVolley;
     receiver.splitStepTimer = 0;
     receiver.splitStepHop = 0;
+
+    const feedFit = { u: strikeU, v: strikeV, z: strikeZ };
+    const feedTarget = fitStrikeToStance(sim, receiver, feedFit, tFlight + tPost - 0.04);
+    strikeU = feedFit.u;
+    strikeV = feedFit.v;
+    if (isVolley) {
+      bounceU = strikeU;
+      bounceV = strikeV;
+    }
 
     sim.lastShot = sim.shot;
     sim.shot = {
@@ -1254,13 +1391,11 @@
       receiver,
     };
 
-    const contactTarget = getLaunchContactTarget(sim, sim.shot);
-    receiver.targetU = contactTarget.u;
-    receiver.targetV = contactTarget.v;
+    receiver.targetU = feedTarget.u;
+    receiver.targetV = feedTarget.v;
     sim.ball.u = startU;
     sim.ball.v = startV;
     sim.ball.z = startZ;
-    sim.ball.trail.length = 0;
     sim.lastHitter = hitter;
   }
 
@@ -1275,15 +1410,13 @@
     player.swingTimer = 0;
     player.slideTimer = 0;
     player.slideIntensity = 0;
-    player.activeSlideMark = null;
     player.servePose = null;
     player.isServeSwing = false;
     player.walkBackMode = false;
-    const target = getLaunchContactTarget(sim, shot);
+    const target = fitLiveShotToStance(sim, shot);
     const shotTotal = shot.tFlight + shot.tPost;
     const remaining = Math.max(0, shotTotal - shot.elapsed);
-    const entrySpeedup = pending ? Math.max(PENDING_SPEEDUP_MIN, pending.currentSpeedup) : PENDING_SPEEDUP_MIN;
-    const chargeDuration = clamp((remaining * CHARGE_SLOWMO_EXP) / entrySpeedup, 0.34, 0.56);
+    const chargeDuration = clamp(remaining * CHARGE_SLOWMO_EXP, 0.34, 0.56);
 
     activeCharge = {
       sim,
@@ -1293,7 +1426,6 @@
       elapsed: 0,
       chargeDuration,
       hitstopDuration: 0.05,
-      entrySpeedup,
       startZoom: pending ? pending.zoom : 0,
       startShiftX: pending ? pending.shiftX : 0,
       startShiftY: pending ? pending.shiftY : 0,
@@ -1342,7 +1474,12 @@
     return t * t * (3 - 2 * t);
   }
 
+  function emitHit(sim, kind) {
+    stageEl?.dispatchEvent(new CustomEvent('osk-hit', { detail: { courtId: sim.court.id, kind } }));
+  }
+
   function startBallLaunchTransition(sim, hitter, callbacks) {
+    emitHit(sim, 'launch');
     const originU = sim.shot ? sim.ball.u : hitter.u + hitter.swingSide * hitter.side * 0.08;
     const originV = sim.shot ? sim.ball.v : hitter.v - hitter.side * 0.05;
     const { nx, ny } = courtToNorm(sim.court, originU, originV);
@@ -1376,6 +1513,7 @@
   }
 
   function launchServeShot(sim, server, receiver) {
+    emitHit(sim, 'serve');
     const { court, players } = sim;
     const targetSide = -server.side;
     const diagSign = -Math.sign(server.side * sim.serveSide || 1);
@@ -1403,18 +1541,18 @@
       }
     }
     if (dV !== 0) {
-      const maxVReach = dV > 0 ? 1.12 - bounceV : -1.12 - bounceV;
+      const maxVReach = dV > 0 ? STRIKE_MAX_V - bounceV : -STRIKE_MAX_V - bounceV;
       if (Math.abs(dV * postScale) > Math.abs(maxVReach)) {
         postScale = Math.max(0.10, maxVReach / dV);
       }
     }
-    const strikeU = bounceU + dU * postScale;
-    const strikeV = bounceV + dV * postScale;
+    let strikeU = bounceU + dU * postScale;
+    let strikeV = bounceV + dV * postScale;
     const strikeZ = rand(0.92, 1.06);
     tPost = clamp((postScale / clayDamp) * tFlight, 0.24, 0.44);
 
     // Server strikes overhead serve
-    server.swingTimer = server.swingDuration * 1.08;
+    server.swingTimer = server.swingDuration * (1 - SWING_CONTACT_PROGRESS);
     server.swingSide = server.handedness || 1;
     server.isVolleyStroke = false;
     server.isServeSwing = true;
@@ -1442,8 +1580,12 @@
     receiver.isVolleyStroke = false;
     receiver.isServeSwing = false;
     receiver.servePose = null;
-    receiver.targetU = strikeU - receiver.swingSide * targetSide * 0.08;
-    receiver.targetV = strikeV + targetSide * 0.05;
+    const fitServe = { u: strikeU, v: strikeV, z: strikeZ };
+    const receiverTarget = fitStrikeToStance(sim, receiver, fitServe, tFlight + tPost - 0.14 - 0.04);
+    strikeU = fitServe.u;
+    strikeV = fitServe.v;
+    receiver.targetU = receiverTarget.u;
+    receiver.targetV = receiverTarget.v;
     receiver.splitStepDuration = 0.14;
     receiver.splitStepTimer = receiver.splitStepDuration;
 
@@ -1482,11 +1624,12 @@
     };
     sim.rallyShots = 1;
     sim.targetRallyShots = Math.floor(rand(4, 10));
-    sim.ball.trail.length = 0;
     sim.lastHitter = server;
+    server.ballTouches = (server.ballTouches || 0) + 1;
   }
 
   function launchNextShot(sim, hitter) {
+    hitter.ballTouches = (hitter.ballTouches || 0) + 1;
     // Only top players (side === -1) launch the ball into the camera!
     if (sim.pendingLaunch && hitter.side === -1) {
       const callbacks = sim.pendingLaunch.callbacks;
@@ -1553,7 +1696,7 @@
         }
       }
       if (dV !== 0) {
-        const maxVReach = dV > 0 ? 1.15 - bounceV : -1.15 - bounceV;
+        const maxVReach = dV > 0 ? STRIKE_MAX_V - bounceV : -STRIKE_MAX_V - bounceV;
         if (Math.abs(dV * postScale) > Math.abs(maxVReach)) {
           postScale = Math.max(0.06, maxVReach / dV);
         }
@@ -1599,6 +1742,8 @@
     } else if (court.mode === 'doubles') {
       const oppBase = opponents.find((p) => p.role === 'baseline') || opponents[0];
       const oppNet = opponents.find((p) => p.role === 'net') || opponents[1];
+      const netNeedsTouch = oppNet && oppBase && oppNet.ballTouches < oppBase.ballTouches;
+      const baseNeedsTouch = oppNet && oppBase && oppBase.ballTouches < oppNet.ballTouches;
 
       if (isFastSetupReturn && oppNet) {
         // Fast-track the bottom->top setup directly to the top net player for a snappy handoff
@@ -1614,7 +1759,14 @@
         peakZ = rand(1.42, 1.68);
       } else {
         // 1. Determine the intended ball trajectory FIRST
-        const r = Math.random();
+        // When one opponent has been involved less, shape this shot toward them.
+        // A middle ball gives the net player a poach; a lob gives the baseline
+        // partner a clear groundstroke. Keep the usual mix when touches are even.
+        const r = netNeedsTouch
+          ? rand(0.20, 0.55)
+          : baseNeedsTouch
+            ? rand(0, 0.17)
+            : Math.random();
         const netSideSign = Math.sign(oppNet ? oppNet.homeU : 1) || 1;
         if (hitter.role === 'net') {
           if (r < 0.14 && !sim.pendingLaunch) {
@@ -1799,7 +1951,7 @@
       }
     }
 
-    hitter.swingTimer = hitter.swingDuration;
+    hitter.swingTimer = hitter.swingDuration * (1 - SWING_CONTACT_PROGRESS);
     hitter.prepAmount = 0;
     hitter.prepTurn = 0;
     hitter.isServeSwing = false;
@@ -1817,8 +1969,16 @@
       receiver.targetU = strikeU - chaseSign * rand(0.18, 0.28);
       receiver.targetV = strikeV + targetSide * rand(0.02, 0.08);
     } else {
-      receiver.targetU = strikeU - receiver.swingSide * targetSide * 0.08;
-      receiver.targetV = strikeV + targetSide * 0.05;
+      const fit = { u: strikeU, v: strikeV, z: strikeZ };
+      const receiverTarget = fitStrikeToStance(sim, receiver, fit, tFlight + tPost - (isFastSetupReturn ? 0 : isVolleyTarget ? 0.08 : 0.16) - 0.04);
+      strikeU = fit.u;
+      strikeV = fit.v;
+      if (isVolleyTarget) {
+        bounceU = strikeU;
+        bounceV = strikeV;
+      }
+      receiver.targetU = receiverTarget.u;
+      receiver.targetV = receiverTarget.v;
     }
 
     // Split-step timing: receiver hops on opponent's strike before accelerating to the ball
@@ -1933,27 +2093,35 @@
       receiver.targetU = target.u;
       receiver.targetV = target.v;
     }
-    sim.ball.trail.length = 0;
     sim.lastHitter = hitter;
   }
 
   function spawnBounceDust(sim, u, v, intensity = 1) {
+    emitHit(sim, 'bounce');
+    // Measure the incoming vector on the court plate. The two axes in
+    // simulation space represent different distances on the ground.
+    const halfW = (sim.court.xRight - sim.court.xLeft) * 800;
+    const halfH = (sim.court.yBottom - sim.court.yTop) * 450;
+    const du = sim.shot ? u - sim.shot.startU : sim.deadBall.vu;
+    const dv = sim.shot ? v - sim.shot.startV : sim.deadBall.vv;
+    const heading = Math.atan2(dv * halfH, du * halfW);
     const count = Math.max(3, Math.round(8 * intensity));
     for (let i = 0; i < count; i++) {
-      const ang = (Math.PI * 2 * i) / count + rand(-0.3, 0.3);
-      const spd = rand(0.015, 0.044) * (0.55 + intensity * 0.45);
+      // Loose powder fans out ahead of the skid. Leave some at contact.
+      const ang = heading + lerp(-1.3, 1.3, i / (count - 1)) + rand(-0.15, 0.15);
+      const spd = (i % 3 === 0 ? 8 : rand(38, 90)) * intensity;
       sim.dust.push({
         u,
         v,
-        du: Math.cos(ang) * spd,
-        dv: Math.sin(ang) * spd,
+        du: Math.cos(ang) * spd / halfW,
+        dv: Math.sin(ang) * spd / halfH,
         life: 0,
-        maxLife: rand(0.30, 0.52),
-        size: rand(1.3, 2.6) * (0.65 + intensity * 0.35),
+        maxLife: rand(0.36, 0.63),
+        size: rand(1.8, 3.2) * (0.65 + intensity * 0.35),
       });
     }
     if (intensity >= 0.7) {
-      sim.scuffs.push({ u, v, life: 0, maxLife: 4.5, angle: rand(0, Math.PI) });
+      sim.scuffs.push({ u, v, life: 0, maxLife: 4.5, angle: heading });
       if (sim.scuffs.length > 10) sim.scuffs.shift();
     }
   }
@@ -2014,6 +2182,12 @@
     // Defender does a late lunging swipe/deceleration; everyone else settles
     sim.players.forEach((p) => {
       p.recoveryPending = false;
+      p.pointReactionStartSwingAngle = getSwingAngle(p);
+      p.swingTimer = 0;
+      p.prepAmount = 0;
+      p.prepTurn = 0;
+      p.pointReaction = p.side === -shot.receiver.side ? 'winner' : 'loser';
+      p.pointReactionAge = 0;
       if (p === shot.receiver) {
         // Trigger a dramatic late braking slide if they were sprinting hard for the winner
         const spd = Math.hypot(p.vx, p.vy);
@@ -2086,12 +2260,6 @@
     sim.ball.u = db.u;
     sim.ball.v = db.v;
     sim.ball.z = db.z;
-    if (Math.hypot(db.vu, db.vv) > 0.32 && db.z > 0.05) {
-      sim.ball.trail.push({ u: db.u, v: db.v, z: db.z });
-      if (sim.ball.trail.length > 4) sim.ball.trail.shift();
-    } else if (sim.ball.trail.length > 0) {
-      sim.ball.trail.shift();
-    }
   }
 
   function startPlayerSlide(sim, p, isWinnerChase = false) {
@@ -2113,41 +2281,34 @@
     p.slideIntensity = 0.55;
     p.slideDustAccum = 0.035; // Emit an immediate initial plume right as shoes dig in
 
-    const mark = {
-      points: [{ u: p.u, v: p.v }],
-      dirX: p.slideDirX,
-      dirY: p.slideDirY,
-      life: 0,
-      maxLife: rand(28, 45),
-      width: rand(3.2, 4.3),
-    };
-    sim.slideMarks.push(mark);
-    if (sim.slideMarks.length > 26) sim.slideMarks.shift();
-    p.activeSlideMark = mark;
   }
 
   function updateSim(sim, rawDt) {
     const { players, ball } = sim;
+    // Sample one frame of real motion. Keep the exposure in wall time so
+    // that slow motion and the pre-launch freeze naturally sharpen the ball.
+    const incoming = sim.shot;
+    ball.prevU = ball.u;
+    ball.prevV = ball.v;
+    ball.prevZ = ball.z;
+    ball.exposure = rawDt > 0 && incoming?.elapsed > 0
+      ? Math.min(0.038, incoming.elapsed) / rawDt
+      : 0;
 
     const isChargingThisCourt = Boolean(activeCharge && activeCharge.courtId === sim.court.id);
     const isLaunchingThisCourt = Boolean(activeLaunch && activeLaunch.courtId === sim.court.id);
-    const pendingSim = sims.find((s) => Boolean(s.pendingLaunch));
-    const pendingSpeedup = pendingSim ? pendingSim.pendingLaunch.currentSpeedup : 1;
-
-    // Consistent world time-scale across BOTH courts & all players:
-    // - Dynamic speedup across both courts while waiting for the ball to reach the top player
-    // - Unified velocity-continuous deep slow-mo curve across both courts during focus charge
+    // The world remains at 1x while a pending launch waits; only the selected court's
+    // charge applies the shared, velocity-continuous slow-mo curve.
     const activeChargeT = activeCharge
       ? clamp(activeCharge.elapsed / activeCharge.chargeDuration, 0, 1)
       : 0;
     const slowMoDt = activeCharge
-      ? rawDt * getChargeTimeScale(activeChargeT, activeCharge.entrySpeedup)
+      ? rawDt * getChargeTimeScale(activeChargeT)
       : rawDt;
-    const dt = activeCharge
-      ? slowMoDt
-      : pendingSim && !activeLaunch
-        ? rawDt * pendingSpeedup
-        : rawDt;
+    const dt = activeCharge ? slowMoDt : rawDt;
+    players.forEach((p) => {
+      if (p.pointReaction) p.pointReactionAge = (p.pointReactionAge || 0) + dt;
+    });
 
     // -----------------------------------------------------------------------
     // 1. POINT LIFECYCLE STATE MACHINE
@@ -2158,8 +2319,7 @@
       const t = clamp(sim.pointPhaseTimer / Math.max(0.1, sim.pointPhaseDuration || 0.85), 0, 1);
       const tossOffU = -(server.handedness || 1) * server.side * 0.055;
       ball.u = server.u + tossOffU;
-      ball.v = server.v - server.side * 0.065;
-      ball.trail.length = 0;
+      ball.v = server.v - server.side * 0.018;
 
       if (t < 0.62) {
         // Gentle single pre-serve bounce right in front of the server
@@ -2180,19 +2340,24 @@
         sim.pointPhase = 'serve_toss';
         sim.pointPhaseTimer = 0;
         sim.pointPhaseDuration = tossDur;
+        const tossStartU = ball.u;
+        const tossStartV = ball.v;
+        const tossStrikeZ = 2.15;
+        const contact = getServeContactPoint(sim, server);
         sim.serveToss = {
           active: true,
           t: 0,
           duration: tossDur,
-          startU: ball.u,
-          startV: ball.v,
+          startU: tossStartU,
+          startV: tossStartV,
           startZ: 1.02,
           peakZ: rand(2.95, 3.32),
-          strikeZ: 2.15,
-          driftU: -server.side * sim.serveSide * 0.02 + rand(-0.015, 0.015),
-          driftV: -server.side * rand(0.055, 0.085),
+          strikeZ: tossStrikeZ,
+          endU: contact.u,
+          endV: contact.v,
+          driftU: contact.u - tossStartU,
+          driftV: contact.v - tossStartV,
         };
-        ball.trail.length = 0;
       }
     } else if (sim.pointPhase === 'serve_toss') {
       sim.pointPhaseTimer += dt;
@@ -2200,6 +2365,13 @@
       const st = sim.serveToss;
       st.t += dt;
       const tau = clamp(st.t / Math.max(0.1, st.duration), 0, 1);
+      // The server keeps drifting during the toss: re-solve the contact point from the live stance/facing so the
+      // ball still arrives exactly at the racket head.
+      const liveContact = getServeContactPoint(sim, server);
+      st.endU = liveContact.u;
+      st.endV = liveContact.v;
+      st.driftU = liveContact.u - st.startU;
+      st.driftV = liveContact.v - st.startV;
 
       // Exact kinematic gravity parabola through (0, startZ) -> peakZ -> (1, strikeZ)
       const a = Math.max(0.05, st.peakZ - st.startZ);
@@ -2210,12 +2382,25 @@
       ball.v = st.startV + st.driftV * tau;
       ball.z = Math.max(0, st.startZ + v0 * tau - halfG * tau * tau);
 
+      // The overhead whip starts SERVE_WHIP_WINDOW before launch and reaches contact progress exactly at
+      // tau = 1 with the same angular speed it keeps after contact (0.25 * 1.5 / 0.16 s ~ 1 / swingDuration).
+      const whipTau = 1 - SERVE_WHIP_WINDOW / Math.max(0.1, st.duration);
       if (tau < 0.44) {
         server.servePose = 'toss';
         server.servePoseT = tau / 0.44;
-      } else {
+        server.isServeSwing = false;
+      } else if (tau < whipTau) {
         server.servePose = 'trophy';
-        server.servePoseT = (tau - 0.44) / 0.56;
+        server.servePoseT = (tau - 0.44) / Math.max(0.05, whipTau - 0.44);
+        server.isServeSwing = false;
+      } else {
+        const swingT = clamp((tau - whipTau) / Math.max(0.01, 1 - whipTau), 0, 1);
+        server.servePose = 'swing';
+        server.servePoseT = 0;
+        server.isServeSwing = true;
+        server.swingTimer = server.swingDuration * (1 - SWING_CONTACT_PROGRESS * Math.pow(swingT, 1.5));
+        server.prepAmount = 0;
+        server.prepTurn = 0;
       }
       server.targetV = server.side * lerp(1.03, 0.99, smoothstep(0.65, 1.0, tau));
 
@@ -2267,13 +2452,15 @@
         sim.hideBall = false;
         players.forEach((p) => {
           p.walkBackMode = false;
+          p.pointReaction = null;
+          p.pointReactionAge = 0;
+          p.pointReactionStartSwingAngle = null;
         });
         const { server } = getServeFormation(sim);
         const tossOffU = -(server.handedness || 1) * server.side * 0.055;
         ball.u = server.u + tossOffU;
-        ball.v = server.v - server.side * 0.065;
+        ball.v = server.v - server.side * 0.018;
         ball.z = 0.92;
-        ball.trail.length = 0;
       }
     } else {
       // 'rally' phase: ensure a valid shot exists
@@ -2289,7 +2476,7 @@
 
         // Gentle, subtle camera push-in toward the racket-ball impact point (seamless from pending focus)
         const zoomEase = smoothstep(0, 1, chargeT);
-        const { nx: pnx, ny: pny } = courtToNorm(sim.court, shot.strikeU, shot.strikeV);
+        const { nx: pnx, ny: pny } = ballToNorm(sim.court, shot.strikeU, shot.strikeV, shot.strikeZ, 1600, 900, 1);
         const targetShiftX = clamp((0.5 - pnx) * 3.0, -1.2, 1.2);
         const targetShiftY = clamp((0.5 - pny) * 3.0, -1.2, 1.2);
         const zoomAmt = lerp(ch.startZoom, 0.032, zoomEase);
@@ -2297,7 +2484,7 @@
         const shiftY = lerp(ch.startShiftY, targetShiftY, zoomEase);
         setStageFocus(zoomAmt, shiftX, shiftY);
 
-        // Velocity-continuous deceleration from entrySpeedup straight into deep slow-mo right before contact
+        // Velocity-continuous deceleration into deep slow-mo right before contact
         const ballProg = 1 - Math.pow(1 - chargeT, CHARGE_SLOWMO_EXP);
         shot.elapsed = lerp(ch.startShotElapsed, ch.shotTotal, ballProg);
 
@@ -2322,11 +2509,6 @@
           ball.u = lerp(shot.bounceU, shot.strikeU, t);
           ball.v = lerp(shot.bounceV, shot.strikeV, t);
           ball.z = Math.sin(t * Math.PI * 0.62) * shot.strikeZ * 1.08;
-        }
-
-        if (!inHitstop) {
-          ball.trail.push({ u: ball.u, v: ball.v, z: ball.z });
-          if (ball.trail.length > 5) ball.trail.shift();
         }
 
         // Hitstop impact beat right at square racket-ball contact!
@@ -2360,6 +2542,7 @@
           if (canTriggerPointEnd) {
             startPointEnd(sim, shot);
           } else {
+            if (!sim.pendingLaunch || shot.receiver.side !== -1) emitHit(sim, 'stroke');
             launchNextShot(sim, shot.receiver);
           }
         };
@@ -2388,9 +2571,6 @@
           ball.z = Math.sin(t * Math.PI * 0.62) * shot.strikeZ * 1.08;
           if (t >= 1) handleShotComplete();
         }
-
-        ball.trail.push({ u: ball.u, v: ball.v, z: ball.z });
-        if (ball.trail.length > 5) ball.trail.shift();
 
         // Immediate visual lock-in while waiting for the ball to reach the top player:
         // gently begin the camera push-in toward the clicked court/ball right on click.
@@ -2427,6 +2607,7 @@
     // 2. PLAYER MOVEMENT, CLAY SLIDING, RECOVERY & SHOULDER COIL
     // -----------------------------------------------------------------------
     const activeShot = sim.pointPhase === 'rally' ? sim.shot : null;
+    if (activeShot !== incoming) ball.exposure = 0;
     const timeToImpact = activeShot ? Math.max(0, activeShot.tFlight + activeShot.tPost - activeShot.elapsed) : 99;
     const isServePhase = sim.pointPhase === 'serve_prep' || sim.pointPhase === 'serve_toss';
     const serveFormation = isServePhase ? getServeFormation(sim) : null;
@@ -2454,6 +2635,8 @@
         p.recoveryPending = false;
       }
 
+      p.targetU = clamp(p.targetU, -PLAYER_MAX_U, PLAYER_MAX_U);
+      p.targetV = clamp(p.targetV, -PLAYER_MAX_V, PLAYER_MAX_V);
       const du = p.targetU - p.u;
       const dv = p.targetV - p.v;
       const dist = Math.hypot(du, dv);
@@ -2532,28 +2715,20 @@
         let stepV = p.slideVelV * pDt;
 
         // If sliding into a playable non-winner shot, steer gently into the hitting target so contact stays crisp
-        if (isReceiver && activeShot && !activeShot.isWinner && timeToImpact > 0.03 && dist > 0.01) {
-          const pull = Math.min(1, pDt * 4.5);
-          stepU = lerp(stepU, du * Math.min(1, pDt / Math.max(0.08, timeToImpact)), pull * 0.55);
-          stepV = lerp(stepV, dv * Math.min(1, pDt / Math.max(0.08, timeToImpact)), pull * 0.55);
+        // The pull ramps to 1 over the last ~0.3 s so the slide ends exactly on the stance the racket was solved for.
+        if (isReceiver && activeShot && !activeShot.isWinner && timeToImpact > 0 && dist > 0.001) {
+          const pull = Math.max(Math.min(1, pDt * 4.5) * 0.55, smoothstep(0, 1, 1 - timeToImpact / 0.30));
+          const arrive = Math.min(1, pDt / Math.max(pDt, timeToImpact));
+          stepU = lerp(stepU, du * arrive, pull);
+          stepV = lerp(stepV, dv * arrive, pull);
         }
 
-        const nextU = clamp(p.u + stepU, -1.16, 1.16);
-        const nextV = clamp(p.v + stepV, -1.18, 1.18);
+        const nextU = clamp(p.u + stepU, -PLAYER_MAX_U, PLAYER_MAX_U);
+        const nextV = clamp(p.v + stepV, -PLAYER_MAX_V, PLAYER_MAX_V);
         p.vx = (nextU - p.u) / Math.max(pDt, 0.001);
         p.vy = (nextV - p.v) / Math.max(pDt, 0.001);
         p.u = nextU;
         p.v = nextV;
-
-        // Append curved/straight trajectory point to active clay slide track
-        if (p.activeSlideMark) {
-          const pts = p.activeSlideMark.points;
-          const last = pts[pts.length - 1];
-          if (!last || Math.hypot(p.u - last.u, p.v - last.v) >= 0.012) {
-            pts.push({ u: p.u, v: p.v });
-            if (pts.length > 20) pts.shift();
-          }
-        }
 
         // Emit warm terracotta clay dust plume while shoes scrape clay
         if (p.slideIntensity > 0.2) {
@@ -2565,7 +2740,6 @@
         }
 
         if (p.slideTimer <= 0) {
-          p.activeSlideMark = null;
         }
       } else if (isReceiver && p.splitStepTimer > 0 && !isLaunchingThisCourt && !p.walkBackMode) {
         // Phase 1 (Footwork): Split-step hop on opponent's hit before accelerating toward the ball
@@ -2574,7 +2748,8 @@
         p.splitStepHop = Math.sin(clamp(hopProg, 0, 1) * Math.PI);
         p.vx *= Math.pow(0.72, dt * 60);
         p.vy *= Math.pow(0.72, dt * 60);
-      } else if (dist > 0.004 && !isLaunchingThisCourt) {
+      } else if (dist > 0.004 && !isLaunchingThisCourt && p.timeSinceHit > pDt * 1.5) {
+        // (the hitter stays planted on the frame the ball leaves the racket)
         p.splitStepHop = lerp(p.splitStepHop || 0, 0, Math.min(1, pDt * 18));
 
         let desiredSpeed;
@@ -2589,10 +2764,13 @@
             isReceiver && activeShot && !activeShot.isVolley && dist < 0.18 && timeToImpact < 0.44 && timeToImpact > 0.05;
           isAdjusting = inAdjustZone;
 
-          if (isReceiver && timeToImpact > 0.06) {
+          if (isReceiver && activeShot && !activeShot.isWinner && timeToImpact <= 0.06) {
+            // Last few frames: close whatever gap is left exactly at impact so the racket meets the ball
+            desiredSpeed = Math.min(p.speed * 1.3, dist / Math.max(pDt, timeToImpact));
+          } else if (isReceiver && timeToImpact > 0.06) {
             if (inAdjustZone) {
-              // Controlled short adjustment steps to dial in swing spacing
-              desiredSpeed = clamp(dist / Math.max(0.08, timeToImpact - 0.04), 0.28, p.speed * 0.95);
+              // Controlled short adjustment steps to dial in swing spacing, settled right at the contact moment
+              desiredSpeed = clamp(dist / Math.max(0.04, timeToImpact - 0.01), 0.28, p.speed * 1.3);
             } else {
               // Brisk sprint to arrive slightly early so adjustment steps are visible before contact
               const sprintBudget = Math.max(0.10, timeToImpact - 0.10);
@@ -2622,6 +2800,10 @@
         p.vx *= Math.pow(0.80, dt * 60);
         p.vy *= Math.pow(0.80, dt * 60);
       }
+
+      // Hard safety net: never let any movement branch carry a player into the dark stage edges
+      p.u = clamp(p.u, -PLAYER_MAX_U, PLAYER_MAX_U);
+      p.v = clamp(p.v, -PLAYER_MAX_V, PLAYER_MAX_V);
 
       if (p.slideTimer <= 0) {
         p.slideIntensity = lerp(p.slideIntensity || 0, 0, Math.min(1, pDt * 12));
@@ -2688,16 +2870,38 @@
       } else if (isReceiver && timeToImpact < 0.65 && !isLaunchingThisCourt && !p.walkBackMode) {
         const prepWindow = activeShot && activeShot.isVolley ? 0.42 : 0.65;
         const prepRaw = clamp(1 - timeToImpact / prepWindow, 0, 1);
+        const contactWindow = p.swingDuration * SWING_CONTACT_PROGRESS;
+        const swingRaw = contactWindow > 0 ? clamp(1 - timeToImpact / contactWindow, 0, 1) : 0;
         p.prepSide = p.swingSide;
-        // Start coiling shoulders immediately as ball approaches (~0.65s out)
-        p.prepTurn = smoothstep(0.0, 0.78, prepRaw);
-        p.prepAmount = p.splitStepTimer <= 0 ? smoothstep(0.04, 0.90, prepRaw) : p.prepTurn * 0.35;
+        // Square up to the net over the last ~0.3 s: the stance solve assumes this exact facing at contact.
+        if (activeShot && !activeShot.isWinner) {
+          const contactFacing = p.side === -1 ? Math.PI * 0.5 : -Math.PI * 0.5;
+          let fDiff = contactFacing - p.facing;
+          while (fDiff > Math.PI) fDiff -= Math.PI * 2;
+          while (fDiff < -Math.PI) fDiff += Math.PI * 2;
+          p.facing += fDiff * smoothstep(0, 1, (1 - timeToImpact / 0.30) * 1.15);
+        }
+        p.forwardSwingActive = swingRaw > 0;
+        p.forwardSwingT = p.forwardSwingActive ? smoothstep(0, 1, swingRaw) : 0;
+        if (p.forwardSwingActive) {
+          const forwardT = smoothstep(0, 1, swingRaw);
+          p.swingTimer = p.swingDuration * (1 - SWING_CONTACT_PROGRESS * forwardT);
+          p.prepAmount = lerp(p.prepAmount, 0, forwardT);
+          p.prepTurn = lerp(p.prepTurn || 0, 0, forwardT);
+        } else {
+          // Start coiling shoulders immediately as ball approaches (~0.65s out)
+          p.prepTurn = smoothstep(0.0, 0.78, prepRaw);
+          p.prepAmount = p.splitStepTimer <= 0 ? smoothstep(0.04, 0.90, prepRaw) : p.prepTurn * 0.35;
+        }
       } else {
+        p.forwardSwingActive = false;
+        p.forwardSwingT = 0;
         p.prepAmount = Math.max(0, p.prepAmount - pDt * 4.5);
         p.prepTurn = Math.max(0, (p.prepTurn || 0) - pDt * 4.2);
       }
 
-      if (p.swingTimer > 0 && !isChargedPlayer) {
+      // The launch frame (timeSinceHit was just reset) shows the racket exactly at contact: do not advance it yet.
+      if (p.swingTimer > 0 && !isChargedPlayer && !p.forwardSwingActive && p.timeSinceHit > pDt * 1.5 && !(isServerNow && sim.pointPhase === 'serve_toss')) {
         p.swingTimer = Math.max(0, p.swingTimer - pDt);
         if (p.swingTimer <= 0) {
           p.isServeSwing = false;
@@ -2736,6 +2940,11 @@
         targetTwist = (p.prepSide || p.swingSide) * lerp(0, coilMag, turnBlend);
       }
       p.torsoTwist = lerp(p.torsoTwist, targetTwist, Math.min(1, pDt * 15));
+      if (p.forwardSwingT > 0 && !isChargedPlayer) {
+        p.torsoTwist = lerp(p.torsoTwist, getContactTorsoTwist(p), p.forwardSwingT);
+      } else if (isServerNow && p.isServeSwing && sim.pointPhase === 'serve_toss') {
+        p.torsoTwist = lerp(p.torsoTwist, getContactTorsoTwist(p), clamp(getSwingProgress(p) / SWING_CONTACT_PROGRESS, 0, 1));
+      }
 
       // Spring-damped ponytail follow-through driven by lateral movement + torso whip
       const latVel = -Math.sin(p.facing) * p.vx + Math.cos(p.facing) * p.vy;
@@ -2773,17 +2982,70 @@
       if (sim.scuffs[i].life >= sim.scuffs[i].maxLife) sim.scuffs.splice(i, 1);
     }
 
-    for (let i = sim.slideMarks.length - 1; i >= 0; i--) {
-      sim.slideMarks[i].life += dt;
-      if (sim.slideMarks[i].life >= sim.slideMarks[i].maxLife) sim.slideMarks.splice(i, 1);
-    }
   }
 
   // =========================================================================
   // RENDERING â€” 3D-PROJECTED PHOTOGRAPHIC OVERHEAD PLAYERS & MATCHED SHADOWS
   // =========================================================================
 
+  // Cached soft-gradient sprites: a radial gradient rendered once over the unit square [-1,1]^2 at full alpha.
+  // Drawing it with globalAlpha = particle alpha is equivalent to building a new CanvasGradient per particle,
+  // without allocating gradient objects every frame.
+  const SOFT_SPRITE_SIZE = 128;
+  function createSoftSprite(focusX, focusR, stops) {
+    const S = SOFT_SPRITE_SIZE;
+    const half = S / 2;
+    const sprite = document.createElement('canvas');
+    sprite.width = S;
+    sprite.height = S;
+    const sctx = sprite.getContext('2d');
+    const g = sctx.createRadialGradient((1 + focusX) * half, half, focusR * half, half, half, half);
+    stops.forEach(([offset, color]) => g.addColorStop(offset, color));
+    sctx.fillStyle = g;
+    sctx.fillRect(0, 0, S, S);
+    return sprite;
+  }
+  let footprintDustSprite = null;
+  let footprintCoreSprite = null;
+  let scuffSprite = null;
+  let bounceDustSprite = null;
+  let slideDustSprite = null;
+  let dragDustSprite = null;
+  let stanceAoSprite = null;
+  let headShadowSprite = null;
+  let brimShadowSprite = null;
+  let racketPenumbraSprite = null;
+  function ensureSoftSprites() {
+    if (footprintDustSprite) return;
+    footprintDustSprite = createSoftSprite(0.08, 0.08, [[0, 'rgba(228, 170, 126, 1)'], [0.55, 'rgba(220, 158, 114, 0.5)'], [1, 'rgba(220, 158, 114, 0)']]);
+    footprintCoreSprite = createSoftSprite(0, 0.05, [[0, 'rgba(112, 52, 28, 1)'], [0.6, 'rgba(118, 56, 32, 0.47)'], [1, 'rgba(118, 56, 32, 0)']]);
+    scuffSprite = createSoftSprite(0, 0.1, [[0, 'rgba(232, 182, 142, 1)'], [1, 'rgba(232, 182, 142, 0)']]);
+    bounceDustSprite = createSoftSprite(0, 0, [[0, 'rgba(226, 162, 120, 1)'], [1, 'rgba(226, 162, 120, 0)']]);
+    slideDustSprite = createSoftSprite(0, 0, [[0, 'rgba(228, 154, 106, 1)'], [0.55, 'rgba(210, 132, 86, 0.55)'], [1, 'rgba(196, 114, 72, 0)']]);
+    dragDustSprite = createSoftSprite(0, 0, [[0, 'rgba(224, 158, 114, 1)'], [1, 'rgba(224, 158, 114, 0)']]);
+    stanceAoSprite = createSoftSprite(0, 0.11, [[0, 'rgba(20, 7, 3, 0.28)'], [0.6, 'rgba(20, 7, 3, 0.12)'], [1, 'rgba(20, 7, 3, 0)']]);
+    headShadowSprite = createSoftSprite(0, 0.21, [[0, 'rgba(28, 10, 4, 1)'], [0.62, 'rgba(28, 10, 4, 0.72)'], [1, 'rgba(28, 10, 4, 0)']]);
+    brimShadowSprite = createSoftSprite(0, 0.25, [[0, 'rgba(28, 10, 4, 0.86)'], [0.65, 'rgba(28, 10, 4, 0.45)'], [1, 'rgba(28, 10, 4, 0)']]);
+    racketPenumbraSprite = createSoftSprite(0, 0.55, [[0, 'rgba(28, 10, 4, 0.24)'], [0.7, 'rgba(28, 10, 4, 0.14)'], [1, 'rgba(28, 10, 4, 0)']]);
+  }
+  // Draws a sprite over the unit square of the current transform with the given alpha (restores globalAlpha).
+  function drawSoftSprite(sprite, alpha) {
+    if (!(alpha > 0.0005)) return;
+    const prev = ctx.globalAlpha;
+    ctx.globalAlpha = prev * Math.min(1, alpha);
+    ctx.drawImage(sprite, -1, -1, 2, 2);
+    ctx.globalAlpha = prev;
+  }
+  function drawSoftSpriteAt(sprite, x, y, r, alpha) {
+    if (!(alpha > 0.0005) || !(r > 0)) return;
+    const prev = ctx.globalAlpha;
+    ctx.globalAlpha = prev * Math.min(1, alpha);
+    ctx.drawImage(sprite, x - r, y - r, r * 2, r * 2);
+    ctx.globalAlpha = prev;
+  }
+
   function drawClayFootprint(x, y, angle, scale, opacity) {
+    ensureSoftSprites();
     // Diffuse, organic clay scuff / slide / scrape mark instead of a crisp shoe-sole stamp.
     // Deterministic hash from position/angle so resizes reproduce identical natural wear.
     const h1 = Math.abs(Math.sin(x * 12.9898 + y * 78.233 + angle * 43.17) * 43758.5453) % 1;
@@ -2800,28 +3062,14 @@
     // 1. Soft feathered dusty clay smear (bright dry kicked-up terracotta dust)
     ctx.save();
     ctx.scale(len, wid);
-    const dustGrad = ctx.createRadialGradient(0.08, 0, 0.08, 0, 0, 1);
-    dustGrad.addColorStop(0, `rgba(228, 170, 126, ${(0.20 * op).toFixed(3)})`);
-    dustGrad.addColorStop(0.55, `rgba(220, 158, 114, ${(0.10 * op).toFixed(3)})`);
-    dustGrad.addColorStop(1, 'rgba(220, 158, 114, 0)');
-    ctx.fillStyle = dustGrad;
-    ctx.beginPath();
-    ctx.arc(0, 0, 1, 0, Math.PI * 2);
-    ctx.fill();
+    drawSoftSprite(footprintDustSprite, 0.20 * op);
     ctx.restore();
 
     // 2. Faint compressed/scraped darker clay core along the slide track
     ctx.save();
     ctx.translate(-len * 0.12, (h2 - 0.5) * 0.7);
     ctx.scale(len * 0.68, wid * 0.52);
-    const coreGrad = ctx.createRadialGradient(0, 0, 0.05, 0, 0, 1);
-    coreGrad.addColorStop(0, `rgba(112, 52, 28, ${(0.17 * op).toFixed(3)})`);
-    coreGrad.addColorStop(0.6, `rgba(118, 56, 32, ${(0.08 * op).toFixed(3)})`);
-    coreGrad.addColorStop(1, 'rgba(118, 56, 32, 0)');
-    ctx.fillStyle = coreGrad;
-    ctx.beginPath();
-    ctx.arc(0, 0, 1, 0, Math.PI * 2);
-    ctx.fill();
+    drawSoftSprite(footprintCoreSprite, 0.17 * op);
     ctx.restore();
 
     // 3. Wispy pushed-clay crescent at the braking end + faint feathered drag streaks
@@ -2845,116 +3093,23 @@
     ctx.restore();
   }
 
-  function drawSlideTrackRibbon(court, mark, w, h, scale) {
-    const pts = mark.points;
-    if (!pts || pts.length < 2) return;
-    const ageT = clamp(mark.life / Math.max(0.1, mark.maxLife), 0, 1);
-    const fade = 1 - smoothstep(0.55, 1.0, ageT);
-    if (fade <= 0.008) return;
-
-    const screenPts = pts.map((pt) => {
-      const { nx, ny } = courtToNorm(court, pt.u, pt.v);
-      return { x: nx * w, y: ny * h, nx, ny };
-    });
-    const midPt = screenPts[Math.floor(screenPts.length * 0.5)];
-    const sunMod = lerp(0.55, 1.0, sampleSunFactor(midPt.nx, midPt.ny));
-
-    const first = screenPts[0];
-    const last = screenPts[screenPts.length - 1];
-    const dx = last.x - first.x;
-    const dy = last.y - first.y;
-    const segLen = Math.hypot(dx, dy);
-    if (segLen < 1.5 * scale) return;
-
-    // Outer braking edge perpendicular to slide direction (favoring sun-facing ridge contrast)
-    const tx = dx / segLen;
-    const ty = dy / segLen;
-    const perpX = -ty;
-    const perpY = tx;
-    const lipSign = perpX * SUN_X + perpY * SUN_Y >= 0 ? 1 : -1;
-    const lipOff = mark.width * 0.52 * scale * lipSign;
-
-    const traceSmoothRibbon = (ox, oy) => {
-      ctx.beginPath();
-      ctx.moveTo(screenPts[0].x + ox, screenPts[0].y + oy);
-      if (screenPts.length === 2) {
-        ctx.lineTo(screenPts[1].x + ox, screenPts[1].y + oy);
-      } else {
-        for (let i = 1; i < screenPts.length - 1; i++) {
-          const mx = (screenPts[i].x + screenPts[i + 1].x) * 0.5 + ox;
-          const my = (screenPts[i].y + screenPts[i + 1].y) * 0.5 + oy;
-          ctx.quadraticCurveTo(screenPts[i].x + ox, screenPts[i].y + oy, mx, my);
-        }
-        const tail = screenPts[screenPts.length - 1];
-        ctx.lineTo(tail.x + ox, tail.y + oy);
-      }
-    };
-
-    ctx.save();
-    ctx.lineCap = 'round';
-    ctx.lineJoin = 'round';
-
-    // 1. Soft feathered displaced terracotta dust halo around the slide track
-    traceSmoothRibbon(0, 0);
-    ctx.strokeStyle = `rgba(224, 158, 114, ${(0.14 * fade * sunMod).toFixed(3)})`;
-    ctx.lineWidth = mark.width * 1.95 * scale;
-    ctx.stroke();
-
-    // 2. Lighter-scraped clay groove along the actual shoe trajectory
-    traceSmoothRibbon(0, 0);
-    ctx.strokeStyle = `rgba(236, 182, 138, ${(0.31 * fade * sunMod).toFixed(3)})`;
-    ctx.lineWidth = mark.width * 0.96 * scale;
-    ctx.stroke();
-
-    // 3. Subtle darker pushed-clay lip along the outer braking edge
-    traceSmoothRibbon(perpX * lipOff, perpY * lipOff);
-    ctx.strokeStyle = `rgba(112, 48, 24, ${(0.24 * fade * sunMod).toFixed(3)})`;
-    ctx.lineWidth = mark.width * 0.44 * scale;
-    ctx.stroke();
-
-    // 4. Small pushed-clay braking mound at the terminal stop end of the slide
-    ctx.fillStyle = `rgba(116, 52, 26, ${(0.22 * fade * sunMod).toFixed(3)})`;
-    ctx.beginPath();
-    ctx.ellipse(
-      last.x + tx * 1.1 * scale + perpX * lipOff * 0.35,
-      last.y + ty * 1.1 * scale + perpY * lipOff * 0.35,
-      mark.width * 0.42 * scale,
-      mark.width * 0.72 * scale,
-      Math.atan2(ty, tx),
-      0,
-      Math.PI * 2
-    );
-    ctx.fill();
-
-    ctx.restore();
-  }
-
   function prepareAndRenderCourtGround(sim, w, h) {
-    const { court, players, dust, dustPuffs, scuffs, slideMarks } = sim;
+    const { court, players, dust, dustPuffs, scuffs } = sim;
     const scale = w / 1600;
-
-    // 0. Persistent elongated clay slide/skid tracks (scraped terracotta groove + pushed-clay lip)
-    if (slideMarks && slideMarks.length > 0) {
-      for (let i = 0; i < slideMarks.length; i++) {
-        drawSlideTrackRibbon(court, slideMarks[i], w, h, scale);
-      }
-    }
+    ensureSoftSprites();
 
     // 1. Subtle fading clay scuff smears from live bounces/stops
     scuffs.forEach((s) => {
       const { nx, ny } = courtToNorm(court, s.u, s.v);
-      const alpha = (1 - s.life / s.maxLife) * 0.14;
+      const fade = 1 - s.life / s.maxLife;
       ctx.save();
       ctx.translate(nx * w, ny * h);
       ctx.rotate(s.angle);
-      ctx.scale(5.4 * scale, 2.3 * scale);
-      const sg = ctx.createRadialGradient(0, 0, 0.1, 0, 0, 1);
-      sg.addColorStop(0, `rgba(232, 182, 142, ${alpha.toFixed(3)})`);
-      sg.addColorStop(1, 'rgba(232, 182, 142, 0)');
-      ctx.fillStyle = sg;
-      ctx.beginPath();
-      ctx.arc(0, 0, 1, 0, Math.PI * 2);
-      ctx.fill();
+      // Compacted clay at first contact, pale displaced grit at the far lip.
+      ctx.scale(6 * scale, 2.8 * scale);
+      drawSoftSprite(footprintCoreSprite, fade * 0.58);
+      ctx.translate(0.94, 0);
+      drawSoftSprite(scuffSprite, fade * 0.44);
       ctx.restore();
     });
 
@@ -2963,15 +3118,9 @@
       const { nx, ny } = courtToNorm(court, d.u, d.v);
       const t = d.life / d.maxLife;
       const sunMod = lerp(0.52, 1.0, sampleSunFactor(nx, ny));
-      const alpha = (1 - t) * 0.34 * sunMod;
-      const r = (d.size + t * 4.5) * scale;
-      const dg = ctx.createRadialGradient(nx * w, ny * h, 0, nx * w, ny * h, r);
-      dg.addColorStop(0, `rgba(226, 162, 120, ${alpha.toFixed(3)})`);
-      dg.addColorStop(1, 'rgba(226, 162, 120, 0)');
-      ctx.fillStyle = dg;
-      ctx.beginPath();
-      ctx.arc(nx * w, ny * h, r, 0, Math.PI * 2);
-      ctx.fill();
+      const alpha = (1 - t) * 0.5 * sunMod;
+      const r = (d.size + t * 8) * scale;
+      drawSoftSpriteAt(bounceDustSprite, nx * w, ny * h, r, alpha);
     });
 
     // 2.5. Rich warm terracotta clay slide dust plumes trailing behind sliding shoes
@@ -2985,14 +3134,7 @@
         const r = (d.size + t * 6.8) * scale;
         const dx = nx * w;
         const dy = ny * h;
-        const dg = ctx.createRadialGradient(dx, dy, 0, dx, dy, r);
-        dg.addColorStop(0, `rgba(228, 154, 106, ${alpha.toFixed(3)})`);
-        dg.addColorStop(0.55, `rgba(210, 132, 86, ${(alpha * 0.55).toFixed(3)})`);
-        dg.addColorStop(1, 'rgba(196, 114, 72, 0)');
-        ctx.fillStyle = dg;
-        ctx.beginPath();
-        ctx.arc(dx, dy, r, 0, Math.PI * 2);
-        ctx.fill();
+        drawSoftSpriteAt(slideDustSprite, dx, dy, r, alpha);
       }
     }
 
@@ -3094,9 +3236,10 @@
   // overhead serve trophy/whip arc, relaxed walk-back carry, and distinct ready angles.
   function getSwingAngle(p) {
     const hand = p.handedness || 1;
-    if (p.walkBackMode && !p.cleaning) {
-      // Relaxed racket carry down at the dominant side with gentle walking sway
-      return (0.98 + Math.sin(p.stepPhase) * 0.12 * p.strideBlend) * hand;
+    if ((p.walkBackMode || p.pointReaction) && !p.cleaning) {
+      // Keep the racket low and close to the body during the walk-back and point reaction.
+      // The winner's raised fist is the free hand; the racket hand stays relaxed.
+      return (0.12 + Math.sin(p.stepPhase) * 0.06 * (p.strideBlend || 0)) * hand;
     }
     if (p.servePose === 'toss' && !p.cleaning) {
       return lerp(0.55, 2.05, smoothstep(0, 1, p.servePoseT || 0)) * hand;
@@ -3107,7 +3250,7 @@
     if (p.isServeSwing && p.swingTimer > 0 && !p.cleaning) {
       const progress = getSwingProgress(p);
       const ease = 1 - Math.pow(1 - progress, 2.6);
-      return lerp(2.35, -1.25, ease) * hand;
+      return lerp(2.42, -1.25, ease) * hand;
     }
 
     const isForehand = (p.swingSide || 1) * hand > 0;
@@ -3143,11 +3286,20 @@
     const rx = -fy;
     const ry = fx;
 
-    const swing = getSwingAngle(p);
+    const isPointReaction = Boolean(p.pointReaction && !p.cleaning);
+    const reactionAge = isPointReaction ? Math.max(0, p.pointReactionAge || 0) : 0;
+    const reactionRelax = isPointReaction ? smoothstep(0, 0.25, reactionAge) : 1;
+    const swing = isPointReaction && p.pointReactionStartSwingAngle != null
+      ? lerp(p.pointReactionStartSwingAngle, getSwingAngle(p), reactionRelax)
+      : getSwingAngle(p);
     const rSide = p.swingSide || 1;
     const isForehand = rSide * hand > 0;
     const isVolley = Boolean(p.isVolleyStroke);
     const isWalkingBack = Boolean(p.walkBackMode && !p.cleaning);
+    // Rise quickly into the fist pump, then return to the relaxed pose by ~0.6 s.
+    const reactionBlend = isPointReaction && p.pointReaction === 'winner'
+      ? smoothstep(0, 0.14, reactionAge) * (1 - smoothstep(0.14, 0.68, reactionAge))
+      : 0;
     const servePose = !p.cleaning ? p.servePose : null;
     const isServingLoad = servePose === 'toss' || servePose === 'trophy';
     const isServeSwing = Boolean(!p.cleaning && p.isServeSwing && p.swingTimer > 0);
@@ -3377,11 +3529,15 @@
     // Swing height arc: baseline ready holds racket lower; net ready holds hands & racket high in front of chest;
     // serve trophy lifts racket high behind head/upper back; walk-back carries racket casually lower at side
     const readyHandZ = isWalkingBack ? -7.2 : lerp(-3.6, 2.2, netStance);
+    // Serve whip leaves the trophy pose over its first few progress steps (no pop in reach / racket length / wrist)
+    const fromTrophy = isServeSwing ? 1 - smoothstep(0, 0.08, swingProg) : 0;
     let handZOffset = readyHandZ;
-    if (isServeSwing) {
+    if (isPointReaction) {
+      handZOffset = lerp(readyHandZ, -7.2, reactionRelax);
+    } else if (isServeSwing) {
       // High overhead contact peak around swingProg ≈ 0.25 then sweeping down across body
       const overheadPeak = Math.sin(clamp(swingProg / 0.55, 0, 1) * Math.PI);
-      handZOffset = lerp(6.8, -5.0, swingEase) + overheadPeak * 6.5;
+      handZOffset = lerp(lerp(6.8, 8.2, fromTrophy), -5.0, swingEase) + overheadPeak * 6.5;
     } else if (servePose === 'toss') {
       handZOffset = lerp(-3.2, 3.6, smoothstep(0, 1, p.servePoseT || 0));
     } else if (servePose === 'trophy') {
@@ -3395,10 +3551,15 @@
     // Gently fold arm reach when wrapping across the torso so the elbow bends naturally
     const crossBodyFold = clamp((-swing * hand) / 1.45, 0, 1);
     const armScale = lerp(1.0, p.heightScale || 1.0, 0.55);
-    const walkFold = isWalkingBack ? 0.68 : 1.0;
-    const trophyFold = servePose === 'trophy' ? 0.72 : 1.0;
-    const handReach = lerp(12.0, 9.6, crossBodyFold) * lerp(1.0, 0.86, netReady) * walkFold * trophyFold * armScale * scale;
-    const elbowReach = lerp(6.4, 5.6, crossBodyFold) * lerp(1.0, 0.86, isWalkingBack ? 1 : 0) * armScale * scale;
+    const walkFold = isWalkingBack ? 0.32 : isPointReaction ? lerp(1.0, 0.32, reactionRelax) : 1.0;
+    const trophyFold = servePose === 'trophy' ? 0.72 : lerp(1.0, 0.72, fromTrophy);
+    const serveProgress = isServeSwing ? getSwingProgress(p) : 0;
+    const serveContactFold = isServeSwing
+      ? 1 - 0.8 * smoothstep(0, SWING_CONTACT_PROGRESS, serveProgress) * (1 - smoothstep(SWING_CONTACT_PROGRESS, 0.65, serveProgress))
+      : 1.0;
+    const handReach = lerp(12.0, 9.6, crossBodyFold) * lerp(1.0, 0.86, netReady) * walkFold * trophyFold * serveContactFold * armScale * scale;
+    const elbowRelax = isWalkingBack ? 1 : isPointReaction ? reactionRelax : 0;
+    const elbowReach = lerp(6.4, 5.6, crossBodyFold) * lerp(1.0, 0.86, elbowRelax) * armScale * scale;
 
     // Net player keeps elbows tucked forward in front of the torso in ready stance
     let handDom = {
@@ -3414,24 +3575,34 @@
 
     // Racket geometry: subtle wrist lag during takeback, square at contact, natural whip through finish;
     // high upright racket head in front of chest for net players, behind head/back in serve trophy, lowered during walk-back
-    const wristOffset = isWalkingBack
+    const wristOffset = isWalkingBack || isPointReaction
       ? 0.22 * hand
       : servePose === 'trophy'
         ? 0.55 * hand
         : p.swingTimer > 0
-          ? rSide * lerp(0.16, -0.20, swingEase)
+          ? (isServeSwing ? lerp(rSide * lerp(0.16, -0.20, swingEase), 0.55 * hand, fromTrophy) : rSide * lerp(0.16, -0.20, swingEase))
           : rSide * lerp(0.05, 0.16, p.prepAmount);
     const racketAng = rWorldAng + wristOffset;
     const rCos = Math.cos(racketAng);
     const rSin = Math.sin(racketAng);
-    const headPitchBoost = isWalkingBack
+    const headPitchBoost = isWalkingBack || isPointReaction
       ? -5.5 * hs
       : servePose === 'trophy'
         ? 7.2 * hs
         : isServeSwing
-          ? lerp(8.0, -3.5, swingEase) * hs
+          ? lerp(lerp(8.0, 7.2, fromTrophy), -3.5, swingEase) * hs
           : netReady * 4.8 * hs;
-    const racketLenScale = isWalkingBack ? 0.84 : servePose === 'trophy' ? 0.82 : 1.0;
+    const racketLenScale = isWalkingBack
+      ? 0.30
+      : isPointReaction
+        ? lerp(1.0, 0.30, reactionRelax)
+        : servePose === 'trophy' ? 0.82 : isServeSwing ? lerp(1.0, 0.82, fromTrophy) : 1.0;
+    // Overhead serve contact: the racket stands up (shaft near vertical) so the head sits above the hitting
+    // shoulder instead of ~0.5 m out in front of the server.
+    const serveUpright = isServeSwing ? serveContactFold < 1 ? (1 - serveContactFold) / 0.8 : 0 : 0;
+    const racketTilt = 0.8 * serveUpright;
+    const racketH = 1 - racketTilt;
+    const racketRise = racketTilt * racketLenScale * hs;
     const racketButt = {
       x: handDom.x - rCos * 1.6 * scale,
       y: handDom.y - rSin * 1.6 * scale,
@@ -3444,19 +3615,19 @@
       z: handDom.z + 0.7 * hs,
     };
     const racketThroatBase = {
-      x: handDom.x + rCos * 3.0 * racketLenScale * scale,
-      y: handDom.y + rSin * 3.0 * racketLenScale * scale,
-      z: handDom.z + 1.0 * hs + headPitchBoost * 0.25,
+      x: handDom.x + rCos * 3.0 * racketLenScale * racketH * scale,
+      y: handDom.y + rSin * 3.0 * racketLenScale * racketH * scale,
+      z: handDom.z + 1.0 * hs + headPitchBoost * 0.25 + racketRise * 3.0,
     };
     const racketThroatTop = {
-      x: handDom.x + rCos * 6.2 * racketLenScale * scale,
-      y: handDom.y + rSin * 6.2 * racketLenScale * scale,
-      z: handDom.z + 2.0 * hs + headPitchBoost * 0.62,
+      x: handDom.x + rCos * 6.2 * racketLenScale * racketH * scale,
+      y: handDom.y + rSin * 6.2 * racketLenScale * racketH * scale,
+      z: handDom.z + 2.0 * hs + headPitchBoost * 0.62 + racketRise * 6.2,
     };
     const racketHead = {
-      x: handDom.x + rCos * 11.1 * racketLenScale * scale,
-      y: handDom.y + rSin * 11.1 * racketLenScale * scale,
-      z: handDom.z + 3.0 * hs + headPitchBoost,
+      x: handDom.x + rCos * 11.1 * racketLenScale * racketH * scale,
+      y: handDom.y + rSin * 11.1 * racketLenScale * racketH * scale,
+      z: handDom.z + 3.0 * hs + headPitchBoost + racketRise * 11.1,
     };
 
     // Two-handed backhand blend: second hand visibly grips above the dominant hand on the handle
@@ -3474,16 +3645,19 @@
     // - Forehand shoulder turn prep: reaches out across/toward the incoming ball as classic tennis balance cue!
     // - Walk-back: relaxed natural walking arm swing at side
     // - Two-handed backhand: grips above dominant hand
-    const prepTurnAmt = p.cleaning || isWalkingBack ? 0 : (p.prepTurn || 0);
+    const prepTurnAmt = p.cleaning || isWalkingBack || isPointReaction ? 0 : (p.prepTurn || 0);
     const forehandCue = isForehand && !isVolley && !isServingLoad && !isServeSwing && p.swingTimer <= 0 ? prepTurnAmt : 0;
+    const relaxedOffAng = f + hand * (0.10 + Math.sin(p.stepPhase) * 0.06 * sb);
     const offAng = isWalkingBack
-      ? f - hand * (1.28 - Math.sin(p.stepPhase) * 0.16 * sb)
-      : isForehand
+      ? relaxedOffAng
+      : isPointReaction
+        ? (p.pointReaction === 'winner' ? lerp(relaxedOffAng, f + hand * 0.12, reactionBlend) : relaxedOffAng)
+        : isForehand
         ? f - hand * lerp(0.55 - forehandCue * 0.42, 1.18, p.swingTimer > 0 ? swingEase : 0)
         : f - hand * lerp(0.75, 1.45, p.swingTimer > 0 ? swingEase : 0);
     const elbowOffBalance = {
-      x: offShoulder.x + Math.cos(offAng - 0.34 * hand) * (isWalkingBack ? 4.8 : 5.8) * armScale * scale + fx * 3.8 * netReady * scale + rx * hand * 1.4 * netReady * scale,
-      y: offShoulder.y + Math.sin(offAng - 0.34 * hand) * (isWalkingBack ? 4.8 : 5.8) * armScale * scale + fy * 3.8 * netReady * scale + ry * hand * 1.4 * netReady * scale,
+      x: offShoulder.x + Math.cos(offAng - 0.34 * hand) * (isWalkingBack || isPointReaction ? 2.8 : 5.8) * armScale * scale + fx * 3.8 * netReady * scale + rx * hand * 1.4 * netReady * scale,
+      y: offShoulder.y + Math.sin(offAng - 0.34 * hand) * (isWalkingBack || isPointReaction ? 2.8 : 5.8) * armScale * scale + fy * 3.8 * netReady * scale + ry * hand * 1.4 * netReady * scale,
       z: offShoulder.z - lerp(isWalkingBack ? 5.2 : 4.0, 2.2, netReady) * hs,
     };
     const handOffReady = {
@@ -3491,13 +3665,17 @@
       y: lerp(offShoulder.y, racketThroatBase.y, 0.88),
       z: racketThroatBase.z,
     };
-    const offReach = isWalkingBack ? 7.2 : lerp(9.8, 11.4, forehandCue);
+    const offReach = isWalkingBack
+      ? 3.4
+      : isPointReaction
+        ? lerp(3.4, 8.0, reactionBlend)
+        : lerp(9.8, 11.4, forehandCue);
     const handOffBalance = {
       x: offShoulder.x + Math.cos(offAng) * offReach * armScale * scale,
       y: offShoulder.y + Math.sin(offAng) * offReach * armScale * scale,
-      z: offShoulder.z - (isWalkingBack ? 6.8 : lerp(2.2, 0.6, forehandCue)) * hs,
+      z: offShoulder.z - (isWalkingBack || isPointReaction ? lerp(6.8, 1.8, reactionBlend) : lerp(2.2, 0.6, forehandCue)) * hs,
     };
-    const readyWeight = isWalkingBack ? 0 : readyT * lerp(0.74, 0.94, netStance);
+    const readyWeight = isWalkingBack || isPointReaction ? 0 : readyT * lerp(0.74, 0.94, netStance);
     const handOffBase = {
       x: lerp(handOffBalance.x, handOffReady.x, readyWeight),
       y: lerp(handOffBalance.y, handOffReady.y, readyWeight),
@@ -3748,6 +3926,7 @@
   }
 
   function drawPlayerShadow(p, pose, scale, sunFactor = 1) {
+    ensureSoftSprites();
     const s = pose.projSh;
     const sf = clamp(sunFactor === undefined ? 1 : sunFactor, 0, 1);
 
@@ -3781,14 +3960,7 @@
     const stanceCx = (cFootL.x + cFootR.x) * 0.5 + 0.6 * scale;
     const stanceCy = (cFootL.y + cFootR.y) * 0.5 + 1.0 * scale;
     const stanceR = 7.4 * scale;
-    const stanceGrad = ctx.createRadialGradient(stanceCx, stanceCy, 0.8 * scale, stanceCx, stanceCy, stanceR);
-    stanceGrad.addColorStop(0, 'rgba(20, 7, 3, 0.28)');
-    stanceGrad.addColorStop(0.6, 'rgba(20, 7, 3, 0.12)');
-    stanceGrad.addColorStop(1, 'rgba(20, 7, 3, 0)');
-    ctx.fillStyle = stanceGrad;
-    ctx.beginPath();
-    ctx.arc(stanceCx, stanceCy, stanceR, 0, Math.PI * 2);
-    ctx.fill();
+    drawSoftSpriteAt(stanceAoSprite, stanceCx, stanceCy, stanceR, 1);
 
     // Tight dark contact puddles beneath each shoe
     ctx.fillStyle = `rgba(18, 6, 2, ${aoL.toFixed(3)})`;
@@ -3895,14 +4067,7 @@
     const headHeightRatio = clamp(pose.head.z / (46 * Math.max(scale, 0.01)), 0.7, 1.3);
     const headPenumbraR = (4.2 + headHeightRatio * 1.35) * scale;
     const headCoreAlpha = 0.34 * castWeight * lerp(1.06, 0.88, clamp(headHeightRatio - 0.7, 0, 1));
-    const headGrad = ctx.createRadialGradient(sHead.x, sHead.y, 1.2 * scale, sHead.x, sHead.y, headPenumbraR);
-    headGrad.addColorStop(0, `rgba(28, 10, 4, ${headCoreAlpha.toFixed(3)})`);
-    headGrad.addColorStop(0.62, `rgba(28, 10, 4, ${(headCoreAlpha * 0.72).toFixed(3)})`);
-    headGrad.addColorStop(1, 'rgba(28, 10, 4, 0)');
-    ctx.fillStyle = headGrad;
-    ctx.beginPath();
-    ctx.arc(sHead.x, sHead.y, headPenumbraR, 0, Math.PI * 2);
-    ctx.fill();
+    drawSoftSpriteAt(headShadowSprite, sHead.x, sHead.y, headPenumbraR, headCoreAlpha);
 
     if (p.cap) {
       const brimX = sHead.x + pose.fx * 3.1 * scale;
@@ -3911,14 +4076,7 @@
       ctx.translate(brimX, brimY);
       ctx.rotate(pose.f);
       ctx.scale(3.4 * scale, 3.7 * scale);
-      const brimGrad = ctx.createRadialGradient(0, 0, 0.25, 0, 0, 1);
-      brimGrad.addColorStop(0, `rgba(28, 10, 4, ${(headCoreAlpha * 0.86).toFixed(3)})`);
-      brimGrad.addColorStop(0.65, `rgba(28, 10, 4, ${(headCoreAlpha * 0.45).toFixed(3)})`);
-      brimGrad.addColorStop(1, 'rgba(28, 10, 4, 0)');
-      ctx.fillStyle = brimGrad;
-      ctx.beginPath();
-      ctx.arc(0, 0, 1, 0, Math.PI * 2);
-      ctx.fill();
+      drawSoftSprite(brimShadowSprite, headCoreAlpha);
       ctx.restore();
     }
 
@@ -3975,14 +4133,7 @@
       // Soft outer penumbra halo around the elevated racket head
       ctx.save();
       ctx.scale(rx * blurExpand, ry * blurExpand);
-      const rPenGrad = ctx.createRadialGradient(0, 0, 0.55, 0, 0, 1);
-      rPenGrad.addColorStop(0, `rgba(28, 10, 4, ${(solidBodyAlpha * 0.24).toFixed(3)})`);
-      rPenGrad.addColorStop(0.7, `rgba(28, 10, 4, ${(solidBodyAlpha * 0.14).toFixed(3)})`);
-      rPenGrad.addColorStop(1, 'rgba(28, 10, 4, 0)');
-      ctx.fillStyle = rPenGrad;
-      ctx.beginPath();
-      ctx.arc(0, 0, 1, 0, Math.PI * 2);
-      ctx.fill();
+      drawSoftSprite(racketPenumbraSprite, solidBodyAlpha);
       ctx.restore();
 
       // Filled semi-transparent string-bed oval (~50% of solid body shadow opacity)
@@ -4067,13 +4218,15 @@
     grad.addColorStop(0, colorLit);
     grad.addColorStop(1, colorDark);
 
+    const a1 = Math.atan2(ny, nx);
+    const a2 = a1 + Math.PI;
     ctx.fillStyle = grad;
     ctx.beginPath();
     ctx.moveTo(x1 + nx * r1, y1 + ny * r1);
     ctx.lineTo(x2 + nx * r2, y2 + ny * r2);
-    ctx.arc(x2, y2, r2, Math.atan2(ny, nx), Math.atan2(-ny, -nx), false);
+    ctx.arc(x2, y2, r2, a1, a2, false);
     ctx.lineTo(x1 - nx * r1, y1 - ny * r1);
-    ctx.arc(x1, y1, r1, Math.atan2(-ny, -nx), Math.atan2(ny, nx), false);
+    ctx.arc(x1, y1, r1, a2, a1, false);
     ctx.closePath();
     ctx.fill();
   }
@@ -4814,10 +4967,13 @@
   }
 
   function drawBall(court, ball, w, h, scale) {
-    const { nx, ny } = courtToNorm(court, ball.u, ball.v);
+    const ground = courtToNorm(court, ball.u, ball.v);
+    const { nx, ny } = ballToNorm(court, ball.u, ball.v, ball.z, w, h, scale);
     const bx = nx * w;
     const by = ny * h;
     const z = Math.max(0, ball.z);
+    const groundBx = ground.nx * w;
+    const groundBy = ground.ny * h;
 
     // 1. Subtle grounded contact AO right beneath the ball when bouncing/rolling near clay (z < 0.22)
     if (z < 0.22) {
@@ -4826,7 +4982,7 @@
       ctx.save();
       ctx.fillStyle = `rgba(20, 7, 2, ${(0.34 * contactT).toFixed(3)})`;
       ctx.beginPath();
-      ctx.ellipse(bx + 0.4 * scale, by + 0.5 * scale, aoR, aoR * 0.85, 0.5, 0, Math.PI * 2);
+      ctx.ellipse(groundBx + 0.4 * scale, groundBy + 0.5 * scale, aoR, aoR * 0.85, 0.5, 0, Math.PI * 2);
       ctx.fill();
       ctx.restore();
     }
@@ -4834,8 +4990,8 @@
     // 2. Altitude-softened directional ground shadow drifting along (SUN_X, SUN_Y),
     //    multiplied by sampleSunFactor so ball shadows vanish cleanly inside tree shade!
     const shadowOffset = z * 13.5 * scale;
-    const sx = bx + SUN_X * shadowOffset;
-    const sy = by + SUN_Y * shadowOffset;
+    const sx = groundBx + SUN_X * shadowOffset;
+    const sy = groundBy + SUN_Y * shadowOffset;
     const shSun = smoothstep(0.05, 0.85, sampleSunFactor(sx / Math.max(1, w), sy / Math.max(1, h)));
     if (shSun > 0.01) {
       const altT = clamp(z / 3.4, 0, 1);
@@ -4858,21 +5014,36 @@
       ctx.restore();
     }
 
-    // 3. Subtle motion blur trail
-    for (let i = 0; i < ball.trail.length - 1; i++) {
-      const pt = ball.trail[i];
-      const pNorm = courtToNorm(court, pt.u, pt.v);
-      const t = (i + 1) / ball.trail.length;
-      const r = (2.0 + pt.z * 0.28) * scale * t;
-      ctx.fillStyle = `rgba(225, 240, 74, ${(t * 0.20).toFixed(3)})`;
-      ctx.beginPath();
-      ctx.arc(pNorm.nx * w, pNorm.ny * h, r, 0, Math.PI * 2);
-      ctx.fill();
+    // 3. Continuous, speed-dependent shutter smear along the projected path.
+    const ballSun = z > 1.3 ? 1 : lerp(sampleSunFactor(nx, ny), 1, clamp(z / 1.3, 0, 1));
+    const ballR = Math.max(2.15, (3.0 + z * 0.42) * scale);
+    if (ball.exposure > 0 && !prefersReducedMotion) {
+      const prev = ballToNorm(court, ball.prevU, ball.prevV, ball.prevZ, w, h, scale);
+      const dx = prev.nx * w - bx;
+      const dy = prev.ny * h - by;
+      const distance = Math.hypot(dx, dy);
+      const length = Math.min(distance * ball.exposure, ballR * 9);
+      if (length > ballR) {
+        ctx.save();
+        ctx.translate(bx, by);
+        ctx.rotate(Math.atan2(dy, dx));
+        const blur = ctx.createLinearGradient(0, 0, length, 0);
+        blur.addColorStop(0, 'rgba(255,255,177,0.68)');
+        blur.addColorStop(0.5, 'rgba(244,255,99,0.24)');
+        blur.addColorStop(1, 'rgba(239,251,93,0)');
+        ctx.globalAlpha *= 0.65 + 0.35 * ballSun;
+        ctx.fillStyle = blur;
+        ctx.beginPath();
+        ctx.moveTo(0, -ballR);
+        ctx.lineTo(length, -ballR * 0.42);
+        ctx.lineTo(length, ballR * 0.42);
+        ctx.lineTo(0, ballR);
+        ctx.fill();
+        ctx.restore();
+      }
     }
 
-    // 4. 3D-scaled optic-yellow ball (softly shaded when low inside tree shadow)
-    const ballSun = z > 1.3 ? 1 : lerp(sampleSunFactor(nx, ny), 1, clamp(z / 1.3, 0, 1));
-    const ballR = (2.6 + z * 0.42) * scale;
+    // 4. Warm sunward catchlight and a darker rim against white court lines.
     const ballGrad = ctx.createRadialGradient(
       bx - ballR * 0.35,
       by - ballR * 0.35,
@@ -4881,9 +5052,9 @@
       by,
       ballR
     );
-    ballGrad.addColorStop(0, shadeHexForSun('#F5FF94', ballSun, '#C6D468', 0.45, 0.72, 0.74, 0.78));
-    ballGrad.addColorStop(0.55, shadeHexForSun('#D8EB38', ballSun, null, 0, 0.70, 0.73, 0.78));
-    ballGrad.addColorStop(1, shadeHexForSun('#93A316', ballSun, null, 0, 0.74, 0.76, 0.80));
+    ballGrad.addColorStop(0, shadeHexForSun('#FFFFCC', ballSun, '#ECFA90', 0.45, 0.9, 0.93, 0.87));
+    ballGrad.addColorStop(0.58, shadeHexForSun('#ECFD42', ballSun, null, 0, 0.81, 0.86, 0.78));
+    ballGrad.addColorStop(1, shadeHexForSun('#798810', ballSun, null, 0, 0.74, 0.76, 0.80));
 
     ctx.fillStyle = ballGrad;
     ctx.beginPath();
@@ -4903,7 +5074,7 @@
     const focusScale = Math.max(0.8, mediaScale);
     const minDim = Math.min(vw, vh);
 
-    const { nx, ny } = courtToNorm(sim.court, sim.ball.u, sim.ball.v);
+    const { nx, ny } = ballToNorm(sim.court, sim.ball.u, sim.ball.v, sim.ball.z, mediaRect.width, mediaRect.height, mediaScale);
     const ballX = mediaRect.left + nx * mediaRect.width;
     const ballY = mediaRect.top + ny * mediaRect.height;
 
@@ -6426,11 +6597,28 @@
     }
   }
 
+  let birdScratchCanvas = null;
+  let birdScratchCtx = null;
+  function ensureBirdScratch(minPx) {
+    if (!birdScratchCanvas) {
+      birdScratchCanvas = document.createElement('canvas');
+      birdScratchCtx = birdScratchCanvas.getContext('2d', { alpha: true });
+    }
+    if (birdScratchCanvas.width < minPx || birdScratchCanvas.height < minPx) {
+      const next = Math.max(128, Math.ceil(minPx / 32) * 32);
+      birdScratchCanvas.width = next;
+      birdScratchCanvas.height = next;
+    }
+    return birdScratchCtx;
+  }
+
   function drawBirds(w, h) {
     if (birds.length === 0) return;
     const scale = w / 1600;
     const refW = 1600;
     const refH = (1600 * h) / w;
+    const dpr = canvas.width / Math.max(1, w);
+    const mainCtx = ctx;
 
     for (let i = 0; i < birds.length; i++) {
       const b = birds[i];
@@ -6449,38 +6637,44 @@
           ? lerp(sampleSunFactor(b.x / refW, b.y / refH), 1, smoothstep(8, 45, b.alt))
           : 1;
 
-      ctx.save();
-      ctx.translate(bx, by);
-      ctx.rotate(b.heading);
+      mainCtx.save();
+      mainCtx.translate(bx, by);
+      mainCtx.rotate(b.heading);
 
       // 0. Wingbeat motion blur: feathered translucent ghosts trailing fast outer wingstrokes
       const flapSpeedMag = Math.abs(kin.strokeVel);
       if (!isPerchedPose && flapSpeedMag > 0.30 && kin.fold < 0.28) {
         const smearStrength = smoothstep(0.30, 0.95, flapSpeedMag);
-        ctx.save();
-        if ('filter' in ctx) {
-          ctx.filter = `blur(${(1.35 * Math.max(0.75, scale)).toFixed(2)}px)`;
+        mainCtx.save();
+        if ('filter' in mainCtx) {
+          mainCtx.filter = `blur(${(1.35 * Math.max(0.75, scale)).toFixed(2)}px)`;
         }
-        ctx.fillStyle = sp.mid;
+        mainCtx.fillStyle = sp.mid;
+        ctx = mainCtx;
         for (let g = 1; g <= 2; g++) {
           const ghostKin = getBirdWingKinematicsAt(b, b.flapPhase - 0.32 * g);
-          ctx.globalAlpha = smearStrength * (g === 1 ? 0.19 : 0.09);
+          mainCtx.globalAlpha = smearStrength * (g === 1 ? 0.19 : 0.09);
           traceOuterWingBlade(b, s, ghostKin, 1);
-          ctx.fill();
+          mainCtx.fill();
           traceOuterWingBlade(b, s, ghostKin, -1);
-          ctx.fill();
+          mainCtx.fill();
         }
-        if ('filter' in ctx) {
-          ctx.filter = 'none';
+        if ('filter' in mainCtx) {
+          mainCtx.filter = 'none';
         }
-        ctx.restore();
+        mainCtx.restore();
       }
 
-      // Soft optical edges matching the overhead drone photograph
+      // Render crisp bird anatomy onto a tiny local scratch canvas, then apply optical blur ONCE on composite
       const birdBlurPx = (isPerchedPose ? 0.45 : 0.65) * Math.max(0.75, Math.min(1.15, scale));
-      if ('filter' in ctx) {
-        ctx.filter = `blur(${birdBlurPx.toFixed(2)}px)`;
-      }
+      const maxR = Math.ceil(Math.max(sp.halfSpan * 1.18, sp.bodyLen * 0.85 + sp.tailLen) * s) + 10;
+      const scratchCss = maxR * 2;
+      const scratchPx = Math.ceil(scratchCss * dpr);
+      const bctx = ensureBirdScratch(scratchPx);
+      bctx.setTransform(1, 0, 0, 1, 0, 0);
+      bctx.clearRect(0, 0, scratchPx, scratchPx);
+      bctx.setTransform(dpr, 0, 0, dpr, maxR * dpr, maxR * dpr);
+      ctx = bctx;
 
       // Transform world sun-source direction (-SUN_DIR_X, -SUN_DIR_Y) into bird-local space
       const cosH = Math.cos(b.heading);
@@ -6629,11 +6823,17 @@
       }
 
       ctx.restore();
+      ctx = mainCtx;
 
-      if ('filter' in ctx) {
-        ctx.filter = 'none';
+      // Single blurred composite of the finished bird onto the main scene
+      if ('filter' in mainCtx) {
+        mainCtx.filter = `blur(${birdBlurPx.toFixed(2)}px)`;
       }
-      ctx.restore();
+      mainCtx.drawImage(birdScratchCanvas, 0, 0, scratchPx, scratchPx, -maxR, -maxR, scratchCss, scratchCss);
+      if ('filter' in mainCtx) {
+        mainCtx.filter = 'none';
+      }
+      mainCtx.restore();
     }
   }
 
@@ -6641,6 +6841,9 @@
   // LIFECYCLE & PUBLIC API
   // =========================================================================
   const sims = [createCourtSim(COURTS[0], 0), createCourtSim(COURTS[1], 1.7)];
+  // Booking-preview courts: Platz 1 + 2 sit in the photo plate. Platz 3 is not in the plate, so its
+  // groundsman works on a copy of Platz 1's plate region (own cleaner state, footprints and phase).
+  const previewCourts = [...COURTS, { ...COURTS[0], id: 3, plateId: 1 }];
   sims.forEach((sim) => {
     sim.footprints = [];
     // Diffuse clay slide & recovery scuffs concentrated primarily behind both baselines (v ≈ ±0.94..±1.08),
@@ -6698,7 +6901,6 @@
   let stageRect;
   let stageRectScrollX = 0;
   let stageRectScrollY = 0;
-  let stageRectScale = 1;
   let previewSize = { width: 0, height: 0 };
   let previewResizeObserver = null;
   let stageResizeObserver = null;
@@ -6713,6 +6915,13 @@
   let cleanerFigureCtx = null;
   let cleaners = null;
   let lastPreviewCourtId = null;
+  // Footprint marks are small (<= ~17 px reach at size 1.25): skip those clearly outside the visible crop
+  function markInCrop(mark, crop) {
+    const pad = 16 * (mark.size || 1.25) + 8;
+    return mark.x > crop.x - pad && mark.x < crop.x + crop.w + pad && mark.y > crop.y - pad && mark.y < crop.y + crop.h + pad;
+  }
+  let lastPreviewBgSize = null;
+  let lastPreviewBgPos = null;
 
   // Phase 3: Groundsman (Platzwart) constants — scaled accurately to 1600×900 court geometry
   // Court width ≈ 365px for 10.97m -> ~33.25 px/m -> 2.0m Schleppnetz = 68px wide
@@ -7405,8 +7614,8 @@
   }
 
   function createCleaners() {
-    return sims.map((sim, i) => {
-      const mirrorSign = i === 0 ? 1 : -1;
+    return previewCourts.map((court, i) => {
+      const mirrorSign = i === 1 ? -1 : 1;
       const player = createPlayer({
         side: -1,
         role: 'singles',
@@ -7438,7 +7647,7 @@
       player.parkedNet = null;
       player.dragDust = [];
       player.dustTimer = 0;
-      player.camPosX = i === 0 ? 0.261 : 0.742;
+      player.camPosX = i === 1 ? 0.742 : 0.261;
       player.camPosY = 0.22;
       player.camInit = false;
 
@@ -7453,10 +7662,10 @@
       player.sweptLinesCanvas.height = 900;
       player.sweptLinesCtx = player.sweptLinesCanvas.getContext('2d', { alpha: true });
 
-      player.spiralRoute = buildSpiralRoute(sim.court, mirrorSign);
-      player.parkRoute = buildParkNetRoute(sim.court, mirrorSign);
-      player.lineSchedule = buildLineSweepSchedule(sim.court, mirrorSign);
-      player.footprints = createCleaningFootprints(sim.court);
+      player.spiralRoute = buildSpiralRoute(court, mirrorSign);
+      player.parkRoute = buildParkNetRoute(court, mirrorSign);
+      player.lineSchedule = buildLineSweepSchedule(court, mirrorSign);
+      player.footprints = createCleaningFootprints(court);
       return player;
     });
   }
@@ -7783,9 +7992,9 @@
     // Pre-advance each court cleanly so the booking preview opens into an immediately legible scene:
     // Court 1: ~11% through outside-in spiral (fresh grooved swath + untouched scuffs ahead)
     // Court 2: ~76% through outside-in spiral (finishing inner loop -> parks net -> sweeps lines soon!)
-    const initialFractions = [0.11, 0.76];
+    const initialFractions = [0.11, 0.76, 0.42];
     cleaners.forEach((cleaner, i) => {
-      const court = sims[i].court;
+      const court = previewCourts[i];
       const targetDist = cleaner.spiralRoute.total * initialFractions[i];
       const stepDt = 0.14;
       let guard = 0;
@@ -7824,8 +8033,8 @@
     if (document.hidden && rafId !== null) { cancelAnimationFrame(rafId); rafId = null; }
     else startLoop();
   }
-  function onMotionChange(event) {
-    prefersReducedMotion = event.matches;
+  function onMotionChange() {
+    prefersReducedMotion = paused || reducedMotionQuery.matches;
     if (prefersReducedMotion && cleaners) cleaners.forEach((cleaner) => cleaner.footprints.forEach((mark) => { mark.opacity = mark.maxOpacity; }));
     startLoop();
   }
@@ -7853,6 +8062,10 @@
   if (previewEl) bookingObserver?.observe(previewEl, { attributes: true, attributeFilter: ['data-court-id'] });
 
   window.OSKCourtRally = {
+    setPaused(value) {
+      paused = value;
+      onMotionChange();
+    },
     sampleSunFactor,
     applyPhotoGrainToCanvas,
     compositePhotoLayer,
@@ -7882,32 +8095,31 @@
       }
       loadSprites();
       startLoop();
-      // Guarantee a live playable shot regardless of whether the court was mid-serve,
-      // point-end, pause, or walk-back so pendingLaunch -> startPlayerCharge -> launch always succeeds!
-      ensureLiveShotForBookingLaunch(sim);
+      const launchSim = chooseBookingLaunchSim(sim);
+      // Only mutate the court that actually performs the launch. Callbacks still belong
+      // to the clicked court, so app.js opens the requested booking.
+      ensureLiveShotForBookingLaunch(launchSim);
 
       // Only top players (side === -1) launch the ball into the screen.
       // Let the ball fly cleanly along its natural trajectory until it enters the top player's
       // strike window, then smoothly engage the bullet-time focus charge.
-      if (sim.shot && sim.shot.receiver && sim.shot.receiver.side === -1) {
-        const remaining = sim.shot.tFlight + sim.shot.tPost - sim.shot.elapsed;
+      if (launchSim.shot && launchSim.shot.receiver && launchSim.shot.receiver.side === -1) {
+        const remaining = launchSim.shot.tFlight + launchSim.shot.tPost - launchSim.shot.elapsed;
         if (remaining <= CHARGE_TRIGGER_WINDOW) {
-          sim.pendingLaunch = null;
-          startPlayerCharge(sim, callbacks, null);
+          launchSim.pendingLaunch = null;
+          startPlayerCharge(launchSim, callbacks, null);
         } else {
-          sim.pendingLaunch = createPendingLaunch(sim, callbacks);
+          launchSim.pendingLaunch = createPendingLaunch(launchSim, callbacks);
         }
       } else {
-        sim.pendingLaunch = createPendingLaunch(sim, callbacks);
+        launchSim.pendingLaunch = createPendingLaunch(launchSim, callbacks);
       }
     },
     resetCourt(courtId) {
       activeCharge = null;
       activeLaunch = null;
       resetStageFocus();
-      if (launchCanvas) {
-        lctx.clearRect(0, 0, window.innerWidth, window.innerHeight);
-      }
+      releaseLaunchCanvas();
       sims.forEach((sim) => {
         sim.pendingLaunch = null;
         sim.serveToss.active = false;
@@ -7923,12 +8135,14 @@
           p.isServeSwing = false;
           p.slideTimer = 0;
           p.slideIntensity = 0;
-          p.activeSlideMark = null;
           p.recoveryPending = false;
           p.splitStepTimer = 0;
           p.splitStepHop = 0;
           p.prepAmount = 0;
           p.prepTurn = 0;
+          p.pointReaction = null;
+          p.pointReactionAge = 0;
+          p.pointReactionStartSwingAngle = null;
         });
         launchNextShot(sim, sim.lastHitter || sim.players[0]);
       });
@@ -7939,6 +8153,7 @@
       if (rafId !== null) cancelAnimationFrame(rafId);
       rafId = null;
       io?.disconnect();
+      previewIo?.disconnect();
       bookingObserver?.disconnect();
       previewResizeObserver?.disconnect();
       stageResizeObserver?.disconnect();
@@ -7958,53 +8173,82 @@
   };
 
   function focusedMediaRect() {
-    const width = stageRect.width * (stageRectScale + focusZoom) / stageRectScale;
-    const height = stageRect.height * (stageRectScale + focusZoom) / stageRectScale;
+    const width = stageRect.width * (1 + focusZoom);
+    const height = stageRect.height * (1 + focusZoom);
     return {
       width, height,
-      left: stageRect.left + (stageRect.width - width) / 2 + focusShiftX * stageRect.width / stageRectScale / 100 - (window.scrollX - stageRectScrollX),
-      top: stageRect.top + (stageRect.height - height) / 2 + focusShiftY * stageRect.height / stageRectScale / 100 - (window.scrollY - stageRectScrollY),
+      left: stageRect.left + (stageRect.width - width) / 2 + focusShiftX * stageRect.width / 100 - (window.scrollX - stageRectScrollX),
+      top: stageRect.top + (stageRect.height - height) / 2 + focusShiftY * stageRect.height / 100 - (window.scrollY - stageRectScrollY),
     };
   }
 
+  function ensureLaunchCanvas() {
+    if (!launchCanvas) return;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const targetW = Math.max(1, Math.round(vw * dpr));
+    const targetH = Math.max(1, Math.round(vh * dpr));
+    if (launchCanvas.hidden) launchCanvas.hidden = false;
+    if (launchCanvas.width !== targetW || launchCanvas.height !== targetH) {
+      launchCanvas.width = targetW;
+      launchCanvas.height = targetH;
+    }
+    lctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  }
+
+  function releaseLaunchCanvas() {
+    if (!launchCanvas) return;
+    if (!launchCanvas.hidden) launchCanvas.hidden = true;
+    if (launchCanvas.width !== 1 || launchCanvas.height !== 1) {
+      launchCanvas.width = 1;
+      launchCanvas.height = 1;
+    }
+    launchWasDrawn = false;
+  }
+
+  let lastCanvasDpr = 0;
+  let lastPlayerLayerBoxes = [];
+
   function resize() {
     const rect = canvas.parentElement.getBoundingClientRect();
-    const baseScale = window.matchMedia('(max-width: 768px)').matches ? 1.14 : 1.07;
-    const currentScale = baseScale + focusZoom;
-    const width = rect.width * baseScale / currentScale;
-    const height = rect.height * baseScale / currentScale;
+    if (!rect.width || !rect.height) return;
+    const currentScale = 1 + focusZoom;
+    const width = rect.width / currentScale;
+    const height = rect.height / currentScale;
     stageRect = {
       width, height,
-      left: rect.left - (width - rect.width) / 2 - focusShiftX * width / baseScale / 100,
-      top: rect.top - (height - rect.height) / 2 - focusShiftY * height / baseScale / 100,
+      left: rect.left - (width - rect.width) / 2 - focusShiftX * width / 100,
+      top: rect.top - (height - rect.height) / 2 - focusShiftY * height / 100,
     };
-    stageRectScale = baseScale;
     stageRectScrollX = window.scrollX;
     stageRectScrollY = window.scrollY;
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    canvas.width = Math.max(1, Math.round(width * dpr));
-    canvas.height = Math.max(1, Math.round(height * dpr));
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    playerLayer.width = canvas.width;
-    playerLayer.height = canvas.height;
-    playerLayerCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    footprintCanvas.width = canvas.width;
-    footprintCanvas.height = canvas.height;
-    const mainCtx = ctx;
-    ctx = footprintCanvas.getContext('2d');
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    sims.forEach((sim) => sim.footprints.forEach((mark) => {
-      const { nx, ny } = courtToNorm(sim.court, mark.u, mark.v);
-      drawClayFootprint(nx * width, ny * height, mark.angle, (width / 1600) * (mark.size || 1), mark.opacity);
-    }));
-    ctx = mainCtx;
+    const targetW = Math.max(1, Math.round(width * dpr));
+    const targetH = Math.max(1, Math.round(height * dpr));
+    if (canvas.width !== targetW || canvas.height !== targetH || lastCanvasDpr !== dpr) {
+      lastCanvasDpr = dpr;
+      canvas.width = targetW;
+      canvas.height = targetH;
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      playerLayer.width = targetW;
+      playerLayer.height = targetH;
+      playerLayerCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      lastPlayerLayerBoxes = [];
+      footprintCanvas.width = targetW;
+      footprintCanvas.height = targetH;
+      const mainCtx = ctx;
+      ctx = footprintCanvas.getContext('2d');
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      sims.forEach((sim) => sim.footprints.forEach((mark) => {
+        const { nx, ny } = courtToNorm(sim.court, mark.u, mark.v);
+        drawClayFootprint(nx * width, ny * height, mark.angle, (width / 1600) * (mark.size || 1), mark.opacity);
+      }));
+      ctx = mainCtx;
+    }
 
-    if (launchCanvas) {
-      const vw = window.innerWidth;
-      const vh = window.innerHeight;
-      launchCanvas.width = Math.max(1, Math.round(vw * dpr));
-      launchCanvas.height = Math.max(1, Math.round(vh * dpr));
-      lctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    if (launchCanvas && !launchCanvas.hidden) {
+      ensureLaunchCanvas();
     }
     startLoop();
   }
@@ -8035,25 +8279,118 @@
     );
     io.observe(canvas);
   }
+  // Pause the groundsman preview simulation/render while it is scrolled out of view (with a 200px lead)
+  let previewOnScreen = true;
+  let previewIo = null;
+  if (previewEl && 'IntersectionObserver' in window) {
+    previewIo = new IntersectionObserver(
+      (entries) => {
+        previewOnScreen = entries[entries.length - 1]?.isIntersecting ?? true;
+        if (previewOnScreen) startLoop();
+      },
+      { rootMargin: '200px 0px' }
+    );
+    previewIo.observe(previewEl);
+  }
+
+  // --- Player layer disjoint dirty rects ---------------------------------------------------------
+  const POSE_BOUND_KEYS = [
+    'footL', 'footR', 'kneeL', 'kneeR', 'hipL', 'hipR', 'pelvis', 'waist', 'chest', 'shoulderL', 'shoulderR',
+    'neck', 'head', 'domShoulder', 'offShoulder', 'elbowDom', 'handDom', 'elbowOff', 'handOff', 'racketButt',
+    'racketUpperGrip', 'racketThroatBase', 'racketThroatTop', 'racketHead', 'towHandle', 'broomTop', 'broomHead',
+    'ponytailBase', 'ponytailMid', 'ponytailTip',
+  ];
+  // Computes minimal disjoint bounding boxes (user space, clipped to w x h) for all players drawn this frame.
+  // Keeping per-player clusters separate instead of one full-stage union cuts grain & 0.5px blur pixels ~15-30x
+  // while remaining pixel-identical (pattern is anchored at 0,0 and clusters keep >= 6px separation).
+  function computePlayerLayerBoxes(queue, w, h) {
+    const boxes = [];
+    for (let i = 0; i < queue.length; i++) {
+      const entry = queue[i];
+      const pad = 24 * entry.pScale + 8;
+      for (let j = 0; j < entry.renderItems.length; j++) {
+        const pose = entry.renderItems[j].pose;
+        let minX = Infinity;
+        let minY = Infinity;
+        let maxX = -Infinity;
+        let maxY = -Infinity;
+        const grow = (x, y, p) => {
+          if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+          if (x - p < minX) minX = x - p;
+          if (y - p < minY) minY = y - p;
+          if (x + p > maxX) maxX = x + p;
+          if (y + p > maxY) maxY = y + p;
+        };
+        grow(pose.px, pose.py, pad);
+        for (let k = 0; k < POSE_BOUND_KEYS.length; k++) {
+          const pt = pose[POSE_BOUND_KEYS[k]];
+          if (!pt) continue;
+          const c = pose.projCam(pt);
+          grow(c.x, c.y, pad);
+        }
+        // Swing smear arc is centred on the dominant shoulder with radius = shoulder -> racket head distance
+        const sh = pose.projCam(pose.domShoulder);
+        const rh = pose.projCam(pose.racketHead);
+        const reach = Math.hypot(rh.x - sh.x, rh.y - sh.y);
+        grow(sh.x, sh.y, reach + pad);
+
+        if (!(maxX > minX)) continue;
+        const x0 = Math.max(0, Math.floor(minX));
+        const y0 = Math.max(0, Math.floor(minY));
+        const x1 = Math.min(w, Math.ceil(maxX));
+        const y1 = Math.min(h, Math.ceil(maxY));
+        if (x1 > x0 && y1 > y0) {
+          boxes.push({ x: x0, y: y0, w: x1 - x0, h: y1 - y0 });
+        }
+      }
+    }
+    const MERGE_GAP = 6;
+    let merged = true;
+    while (merged) {
+      merged = false;
+      for (let i = 0; i < boxes.length; i++) {
+        const a = boxes[i];
+        for (let j = i + 1; j < boxes.length; j++) {
+          const b = boxes[j];
+          if (
+            a.x - MERGE_GAP <= b.x + b.w &&
+            b.x - MERGE_GAP <= a.x + a.w &&
+            a.y - MERGE_GAP <= b.y + b.h &&
+            b.y - MERGE_GAP <= a.y + a.h
+          ) {
+            const x0 = Math.min(a.x, b.x);
+            const y0 = Math.min(a.y, b.y);
+            const x1 = Math.max(a.x + a.w, b.x + b.w);
+            const y1 = Math.max(a.y + a.h, b.y + b.h);
+            boxes[i] = { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
+            boxes.splice(j, 1);
+            merged = true;
+            break;
+          }
+        }
+        if (merged) break;
+      }
+    }
+    return boxes;
+  }
 
   function tick(now) {
     rafId = null;
-    if (destroyed || document.hidden) return;
+    if (destroyed || document.hidden || !stageRect) return;
     const pendingSimPre = sims.find((s) => Boolean(s.pendingLaunch));
-    const previewVisible = Boolean(previewEl && bookingEl && !bookingEl.hidden && previewSize.width);
+    const previewVisible = Boolean(previewEl && bookingEl && !bookingEl.hidden && previewSize.width && previewOnScreen);
     const mainVisible = isVisible && (!bookingEl || bookingEl.hidden || activeLaunch || activeCharge || pendingSimPre);
     const playing = !prefersReducedMotion && (isHovered || hasStageFocus || !finePointer.matches);
     if (!isVisible && !previewVisible && !activeLaunch && !activeCharge && !pendingSimPre) return;
 
-    const dt = Math.max(0, Math.min(0.05, (now - lastTime) / 1000));
+    // Speed up the whole booking gesture together, keeping ball and racket in sync.
+    const playbackRate = pendingSimPre || activeCharge || activeLaunch ? 1.8 : 1;
+    const dt = Math.max(0, Math.min(0.05, (now - lastTime) * playbackRate / 1000));
     lastTime = now;
 
-    // Advance pending-launch timer & ramp dynamic speedup once per frame so both courts stay in sync
+    // Track pending focus time for the camera transition.
     if (pendingSimPre && !activeCharge && !activeLaunch) {
-      const pending = pendingSimPre.pendingLaunch;
-      pending.elapsed += dt;
-      const ramp = smoothstep(0, 0.08, pending.elapsed);
-      pending.currentSpeedup = lerp(1, pending.targetSpeedup, ramp);
+      pendingSimPre.pendingLaunch.elapsed += dt;
     }
 
     const rect = stageRect;
@@ -8071,11 +8408,8 @@
         ? dt *
           getChargeTimeScale(
             clamp(activeCharge.elapsed / activeCharge.chargeDuration, 0, 1),
-            activeCharge.entrySpeedup
           )
-        : pendingSimPre && !activeLaunch
-          ? dt * pendingSimPre.pendingLaunch.currentSpeedup
-          : dt;
+        : dt;
       updateBirds(birdDt, w, h);
     }
 
@@ -8097,7 +8431,13 @@
 
     if (mainVisible && mainRenderQueue.length > 0) {
       const mainCtx = ctx;
-      playerLayerCtx.clearRect(0, 0, w, h);
+      // Disjoint per-cluster dirty rects: erase previous player areas, then grain & blur only each cluster
+      const boxes = computePlayerLayerBoxes(mainRenderQueue, w, h);
+      for (let i = 0; i < lastPlayerLayerBoxes.length; i++) {
+        const prev = lastPlayerLayerBoxes[i];
+        playerLayerCtx.clearRect(prev.x, prev.y, prev.w, prev.h);
+      }
+      lastPlayerLayerBoxes = boxes;
       ctx = playerLayerCtx;
       for (let i = 0; i < mainRenderQueue.length; i++) {
         const entry = mainRenderQueue[i];
@@ -8105,9 +8445,13 @@
           drawPlayerBody(item.p, item.pose, entry.pScale, item.sunFactor);
         });
       }
-      applyPhotoGrainToCanvas(playerLayerCtx, w, h, 0.105);
+      for (let i = 0; i < boxes.length; i++) {
+        applyPhotoGrainToCanvas(playerLayerCtx, w, h, 0.105, boxes[i]);
+      }
       ctx = mainCtx;
-      compositePhotoLayer(ctx, playerLayer, w, h, 0.5);
+      for (let i = 0; i < boxes.length; i++) {
+        compositePhotoLayer(ctx, playerLayer, w, h, 0.5, boxes[i]);
+      }
 
       for (let i = 0; i < mainRenderQueue.length; i++) {
         renderCourtForeground(mainRenderQueue[i], w, h);
@@ -8115,9 +8459,10 @@
     }
 
     if (previewCtx && previewVisible) {
+      ensureSoftSprites();
       initializeCleaning();
-      const previewCourtIdx = COURTS.findIndex((court) => court.id === Number(previewEl.dataset.courtId));
-      const previewCourt = previewCourtIdx >= 0 ? COURTS[previewCourtIdx] : null;
+      const previewCourtIdx = previewCourts.findIndex((court) => court.id === Number(previewEl.dataset.courtId));
+      const previewCourt = previewCourtIdx >= 0 ? previewCourts[previewCourtIdx] : null;
       if (previewCourt) {
         const previewRect = previewSize;
         const dpr = Math.min(window.devicePixelRatio || 1, 2);
@@ -8131,12 +8476,9 @@
         previewCtx.clearRect(0, 0, previewRect.width, previewRect.height);
 
         // Advance both courts' maintenance routines and compose onto the 1600×900 reference scene
-        cleaningCtx.clearRect(0, 0, 1600, 900);
-        cleanerFigureCtx.clearRect(0, 0, 1600, 900);
         const mainCtx = ctx;
 
-        const cleanerFrameData = sims.map((sim, i) => {
-          const court = sim.court;
+        const cleanerFrameData = previewCourts.map((court, i) => {
           const cleaner = cleaners[i];
           if (!prefersReducedMotion) {
             stepCleanerSimulation(cleaner, court, dt, false);
@@ -8152,22 +8494,98 @@
           return { court, cleaner, pose, sun, isPullingNet, handleCam };
         });
 
+        // 3. Pixel-exact 3.4× zoom registration with courts-empty.webp (1376×768) + smooth clamped camera follow
+        const activeCleaner = cleaners[previewCourtIdx];
+        const visW = 1 / PREVIEW_SCALE_X;
+        const visH = (previewRect.height / previewRect.width) / (PREVIEW_SCALE_X * PHOTO_ASPECT_H_OVER_W);
+
+        // Focal point gently frames both the groundsman and active drag net / line broom
+        let focusX = activeCleaner.px || ((previewCourt.xLeft + previewCourt.xRight) * 0.5 * 1600);
+        let focusY = activeCleaner.py || ((previewCourt.yTop + previewCourt.yNet) * 0.5 * 900);
+        if ((activeCleaner.cleaningPhase === 'spiral' || activeCleaner.cleaningPhase === 'parkNet') && activeCleaner.matX !== null) {
+          focusX = lerp(focusX, activeCleaner.matX, 0.36);
+          focusY = lerp(focusY, activeCleaner.matY, 0.36);
+        } else if (activeCleaner.cleaningPhase === 'lines' && activeCleaner.lastPose?.broomHead) {
+          const bh = activeCleaner.lastPose.projCam(activeCleaner.lastPose.broomHead);
+          focusX = lerp(focusX, bh.x, 0.25);
+          focusY = lerp(focusY, bh.y, 0.25);
+        }
+
+        // Clamp strictly within active court envelope (never drifts onto neighboring court or outer edge)
+        const platePos = previewCourt.plateId || previewCourt.id;
+        const minNx0 = platePos === 1 ? 0.145 : 0.472;
+        const maxNx0 = platePos === 1 ? 0.232 : 0.562;
+        const minNy0 = 0.068;
+        const maxNy0 = Math.max(minNy0, 0.545 - visH);
+
+        const targetNx0 = clamp(focusX / 1600 - visW * 0.5, minNx0, maxNx0);
+        const targetNy0 = clamp(focusY / 900 - visH * 0.5, minNy0, maxNy0);
+        const denomX = Math.max(0.001, 1 - visW);
+        const denomY = Math.max(0.001, 1 - visH);
+        const targetPosX = clamp(targetNx0 / denomX, 0, 1);
+        const targetPosY = clamp(targetNy0 / denomY, 0, 1);
+
+        const switchedCourt = lastPreviewCourtId !== previewCourt.id;
+        lastPreviewCourtId = previewCourt.id;
+        if (!activeCleaner.camInit || switchedCourt || prefersReducedMotion) {
+          activeCleaner.camPosX = targetPosX;
+          activeCleaner.camPosY = targetPosY;
+          activeCleaner.camInit = true;
+        } else {
+          const follow = 1 - Math.exp(-dt * 2.8);
+          activeCleaner.camPosX = lerp(activeCleaner.camPosX, targetPosX, follow);
+          activeCleaner.camPosY = lerp(activeCleaner.camPosY, targetPosY, follow);
+        }
+
+        const posX = activeCleaner.camPosX;
+        const posY = activeCleaner.camPosY;
+        const bgSize = `auto, ${(PREVIEW_SCALE_X * 100).toFixed(0)}% auto`;
+        const bgPos = `center, ${(posX * 100).toFixed(3)}% ${(posY * 100).toFixed(3)}%`;
+        if (bgSize !== lastPreviewBgSize) { previewEl.style.backgroundSize = bgSize; lastPreviewBgSize = bgSize; }
+        if (bgPos !== lastPreviewBgPos) { previewEl.style.backgroundPosition = bgPos; lastPreviewBgPos = bgPos; }
+
+        const nx0 = (1 - visW) * posX;
+        const ny0 = (1 - visH) * posY;
+        const sw = cleaningCanvas.width * visW;
+        const sh = cleaningCanvas.height * visH;
+        const sx = cleaningCanvas.width * nx0;
+        const sy = cleaningCanvas.height * ny0;
+        // Visible crop of the 1600x900 scene (+ margin for blur/bilinear sampling): all cleaning-canvas work is limited to it
+        const cropX0 = Math.max(0, Math.floor(sx) - 8);
+        const cropY0 = Math.max(0, Math.floor(sy) - 8);
+        const cropX1 = Math.min(1600, Math.ceil(sx + sw) + 8);
+        const cropY1 = Math.min(900, Math.ceil(sy + sh) + 8);
+        const crop = { x: cropX0, y: cropY0, w: Math.max(1, cropX1 - cropX0), h: Math.max(1, cropY1 - cropY0) };
+        cleaningCtx.clearRect(crop.x, crop.y, crop.w, crop.h);
+        cleanerFigureCtx.clearRect(crop.x, crop.y, crop.w, crop.h);
+        cleaningCtx.save();
+        cleaningCtx.beginPath();
+        cleaningCtx.rect(crop.x, crop.y, crop.w, crop.h);
+        cleaningCtx.clip();
+        cleanerFigureCtx.save();
+        cleanerFigureCtx.beginPath();
+        cleanerFigureCtx.rect(crop.x, crop.y, crop.w, crop.h);
+        cleanerFigureCtx.clip();
+
+
         // 1. Ground layers (persistent grooved clay, swept chalk lines, remaining footprints, dust, shadows)
         ctx = cleaningCtx;
-        cleanerFrameData.forEach(({ cleaner, pose, sun, isPullingNet, handleCam }) => {
+        // Only the shown court's groundsman is drawn (Platz 3 shares Platz 1's plate region)
+        const shownFrameData = cleanerFrameData.filter((d) => d.cleaner === activeCleaner);
+        shownFrameData.forEach(({ cleaner, pose, sun, isPullingNet, handleCam }) => {
           // 1a. Persistent freshly-raked clay swath with fine parallel grooves
           if (cleaner.cycleAlpha > 0.004) {
             ctx.save();
             ctx.globalAlpha = cleaner.cycleAlpha;
-            ctx.drawImage(cleaner.groomedCanvas, 0, 0);
-            ctx.drawImage(cleaner.sweptLinesCanvas, 0, 0);
+            ctx.drawImage(cleaner.groomedCanvas, crop.x, crop.y, crop.w, crop.h, crop.x, crop.y, crop.w, crop.h);
+            ctx.drawImage(cleaner.sweptLinesCanvas, crop.x, crop.y, crop.w, crop.h, crop.x, crop.y, crop.w, crop.h);
             ctx.restore();
           }
 
           // 1b. Remaining un-erased clay footprints/scuffs (plus gentle fade-in of next cycle's scuffs)
           for (let m = 0; m < cleaner.footprints.length; m++) {
             const mark = cleaner.footprints[m];
-            if (mark.opacity > 0.005) {
+            if (mark.opacity > 0.005 && markInCrop(mark, crop)) {
               drawClayFootprint(mark.x, mark.y, mark.angle, mark.size || 1.25, mark.opacity);
             }
           }
@@ -8176,7 +8594,7 @@
             if (fadeIn > 0.005) {
               for (let m = 0; m < cleaner.nextFootprints.length; m++) {
                 const mark = cleaner.nextFootprints[m];
-                drawClayFootprint(mark.x, mark.y, mark.angle, mark.size || 1.25, mark.maxOpacity * fadeIn);
+                if (markInCrop(mark, crop)) drawClayFootprint(mark.x, mark.y, mark.angle, mark.size || 1.25, mark.maxOpacity * fadeIn);
               }
             }
           }
@@ -8187,13 +8605,7 @@
             const t = clamp(d.life / d.maxLife, 0, 1);
             const alpha = (1 - t) * d.alpha;
             const r = d.size + t * 5.2;
-            const dg = ctx.createRadialGradient(d.x, d.y, 0, d.x, d.y, r);
-            dg.addColorStop(0, `rgba(224, 158, 114, ${alpha.toFixed(3)})`);
-            dg.addColorStop(1, 'rgba(224, 158, 114, 0)');
-            ctx.fillStyle = dg;
-            ctx.beginPath();
-            ctx.arc(d.x, d.y, r, 0, Math.PI * 2);
-            ctx.fill();
+            drawSoftSpriteAt(dragDustSprite, d.x, d.y, r, alpha);
           }
 
           // 1d. Grounded drag net & V-rope shadows (active or parked at sideline)
@@ -8222,7 +8634,7 @@
 
         // 2. Photo-matched figure & equipment layer (0.5px optical softness + warm film grain)
         ctx = cleanerFigureCtx;
-        cleanerFrameData.forEach(({ cleaner, pose, sun, isPullingNet, handleCam }) => {
+        shownFrameData.forEach(({ cleaner, pose, sun, isPullingNet, handleCam }) => {
           if (isPullingNet && cleaner.matX !== null && handleCam) {
             const matSun = sampleSunFactor(cleaner.matX / 1600, cleaner.matY / 900);
             drawDragNetBody(
@@ -8244,65 +8656,14 @@
           }
           drawPlayerBody(cleaner, pose, PLAYER_SCALE, sun);
         });
-        applyPhotoGrainToCanvas(cleanerFigureCtx, 1600, 900, 0.105);
+        applyPhotoGrainToCanvas(cleanerFigureCtx, 1600, 900, 0.105, crop);
 
         ctx = cleaningCtx;
-        compositePhotoLayer(cleaningCtx, cleanerFigureCanvas, 1600, 900, 0.5);
+        compositePhotoLayer(cleaningCtx, cleanerFigureCanvas, 1600, 900, 0.5, crop);
         ctx = mainCtx;
+        cleaningCtx.restore();
+        cleanerFigureCtx.restore();
 
-        // 3. Pixel-exact 3.4× zoom registration with courts-empty.webp (1376×768) + smooth clamped camera follow
-        const activeCleaner = cleaners[previewCourtIdx];
-        const visW = 1 / PREVIEW_SCALE_X;
-        const visH = (previewRect.height / previewRect.width) / (PREVIEW_SCALE_X * PHOTO_ASPECT_H_OVER_W);
-
-        // Focal point gently frames both the groundsman and active drag net / line broom
-        let focusX = activeCleaner.px || ((previewCourt.xLeft + previewCourt.xRight) * 0.5 * 1600);
-        let focusY = activeCleaner.py || ((previewCourt.yTop + previewCourt.yNet) * 0.5 * 900);
-        if ((activeCleaner.cleaningPhase === 'spiral' || activeCleaner.cleaningPhase === 'parkNet') && activeCleaner.matX !== null) {
-          focusX = lerp(focusX, activeCleaner.matX, 0.36);
-          focusY = lerp(focusY, activeCleaner.matY, 0.36);
-        } else if (activeCleaner.cleaningPhase === 'lines' && activeCleaner.lastPose?.broomHead) {
-          const bh = activeCleaner.lastPose.projCam(activeCleaner.lastPose.broomHead);
-          focusX = lerp(focusX, bh.x, 0.25);
-          focusY = lerp(focusY, bh.y, 0.25);
-        }
-
-        // Clamp strictly within active court envelope (never drifts onto neighboring court or outer edge)
-        const minNx0 = previewCourt.id === 1 ? 0.145 : 0.472;
-        const maxNx0 = previewCourt.id === 1 ? 0.232 : 0.562;
-        const minNy0 = 0.068;
-        const maxNy0 = Math.max(minNy0, 0.545 - visH);
-
-        const targetNx0 = clamp(focusX / 1600 - visW * 0.5, minNx0, maxNx0);
-        const targetNy0 = clamp(focusY / 900 - visH * 0.5, minNy0, maxNy0);
-        const denomX = Math.max(0.001, 1 - visW);
-        const denomY = Math.max(0.001, 1 - visH);
-        const targetPosX = clamp(targetNx0 / denomX, 0, 1);
-        const targetPosY = clamp(targetNy0 / denomY, 0, 1);
-
-        const switchedCourt = lastPreviewCourtId !== previewCourt.id;
-        lastPreviewCourtId = previewCourt.id;
-        if (!activeCleaner.camInit || switchedCourt || prefersReducedMotion) {
-          activeCleaner.camPosX = targetPosX;
-          activeCleaner.camPosY = targetPosY;
-          activeCleaner.camInit = true;
-        } else {
-          const follow = 1 - Math.exp(-dt * 2.8);
-          activeCleaner.camPosX = lerp(activeCleaner.camPosX, targetPosX, follow);
-          activeCleaner.camPosY = lerp(activeCleaner.camPosY, targetPosY, follow);
-        }
-
-        const posX = activeCleaner.camPosX;
-        const posY = activeCleaner.camPosY;
-        previewEl.style.backgroundSize = `auto, ${(PREVIEW_SCALE_X * 100).toFixed(0)}% auto`;
-        previewEl.style.backgroundPosition = `center, ${(posX * 100).toFixed(3)}% ${(posY * 100).toFixed(3)}%`;
-
-        const nx0 = (1 - visW) * posX;
-        const ny0 = (1 - visH) * posY;
-        const sw = cleaningCanvas.width * visW;
-        const sh = cleaningCanvas.height * visH;
-        const sx = cleaningCanvas.width * nx0;
-        const sy = cleaningCanvas.height * ny0;
         previewCtx.drawImage(cleaningCanvas, sx, sy, sw, sh, 0, 0, previewRect.width, previewRect.height);
       }
     }
@@ -8314,17 +8675,22 @@
 
     // Render instant click lock-in, anime charge focus & sky-launching ball on full-viewport overlay canvas
     if (launchCanvas) {
-      const vw = window.innerWidth;
-      const vh = window.innerHeight;
       const needsLaunch = Boolean(activeCharge || activeLaunch || pendingSimPost);
-      if (needsLaunch || launchWasDrawn) lctx.clearRect(0, 0, vw, vh);
-      launchWasDrawn = needsLaunch;
-      if (activeCharge) {
-        renderChargeOverlay(vw, vh);
-      } else if (activeLaunch) {
-        updateAndRenderLaunch(dt, vw, vh);
-      } else if (pendingSimPost) {
-        renderPendingOverlay(pendingSimPost, vw, vh);
+      if (needsLaunch) {
+        const vw = window.innerWidth;
+        const vh = window.innerHeight;
+        ensureLaunchCanvas();
+        lctx.clearRect(0, 0, vw, vh);
+        launchWasDrawn = true;
+        if (activeCharge) {
+          renderChargeOverlay(vw, vh);
+        } else if (activeLaunch) {
+          updateAndRenderLaunch(dt, vw, vh);
+        } else if (pendingSimPost) {
+          renderPendingOverlay(pendingSimPost, vw, vh);
+        }
+      } else if (launchWasDrawn || !launchCanvas.hidden) {
+        releaseLaunchCanvas();
       }
     } else if (activeCharge) {
       renderChargeOverlay(w, h);
@@ -8333,7 +8699,10 @@
     } else if (pendingSimPost) {
       renderPendingOverlay(pendingSimPost, w, h);
     }
-    if ((mainVisible && playing) || (previewVisible && !prefersReducedMotion) || activeCharge || activeLaunch || pendingSimPost) rafId = requestAnimationFrame(tick);
+    if ((mainVisible && playing) || (previewVisible && !prefersReducedMotion) || activeCharge || activeLaunch || pendingSimPost) {
+      // startLoop() may already have queued the next frame from inside a tick callback: never queue a second one
+      if (rafId === null) rafId = requestAnimationFrame(tick);
+    }
   }
 
   startLoop();

@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 640 900" fill="none" stroke="#babf94" stroke-width=".85">
+  <defs>
+    <path id="ridge" d="M-12 -282C54 -296 91 -244 128 -164S237 -80 243 -13 200 104 117 124 22 230 -71 217 -214 161 -248 63 -201 -48 -124 -92 -106 -262 -12 -282Z"/>
+    <g id="slope">
+      <use xlink:href="#ridge"/>
+      <use xlink:href="#ridge" transform="rotate(1) scale(.93)"/>
+      <use xlink:href="#ridge" transform="rotate(2) scale(.86)"/>
+      <use xlink:href="#ridge" transform="rotate(3) scale(.79)"/>
+      <use xlink:href="#ridge" transform="rotate(4) scale(.72)"/>
+    </g>
+    <g id="summit">
+      <use xlink:href="#slope"/>
+      <use xlink:href="#slope" transform="rotate(5) scale(.65)"/>
+      <use xlink:href="#slope" transform="rotate(10) scale(.42)"/>
+    </g>
+  </defs>
+  <use xlink:href="#summit" transform="translate(-65 5) rotate(23) scale(1.7 1.15)"/>
+  <use xlink:href="#summit" transform="translate(48 1040) rotate(55) scale(2.2 1.55)"/>
+</svg>
